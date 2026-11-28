@@ -33,4 +33,27 @@ public interface QuestionnaireResponseRepository extends JpaRepository<Questionn
     Optional<QuestionnaireResponse> findByUserIdAndQuestionnaireIdAndStatus(String userId, String questionnaireId, QuestionnaireResponse.ResponseStatus status);
 
     void deleteByUserIdAndQuestionnaireId(String userId, String questionnaireId);
+
+    /**
+     * A questionnaire's responses and the different clients that gave them (a client is the user, else the client,
+     * else the session ID). Questionnaires nobody answered have no counts.
+     */
+    interface ResponseCounts {
+        String getId();
+
+        Long getResponses();
+
+        Long getClients();
+    }
+
+    String RESPONSE_COUNTS = "SELECT qr.questionnaire.id AS id, COUNT(qr) AS responses, "
+            + "COUNT(DISTINCT COALESCE(qr.userId, qr.clientId, qr.sessionId)) AS clients FROM QuestionnaireResponse qr ";
+
+    /** The counts of every answered questionnaire, in one query (the admin list). */
+    @Query(RESPONSE_COUNTS + "GROUP BY qr.questionnaire.id")
+    List<ResponseCounts> countPerQuestionnaire();
+
+    /** The counts of one questionnaire, in one query; empty when nobody answered it. */
+    @Query(RESPONSE_COUNTS + "WHERE qr.questionnaire.id = :questionnaireId GROUP BY qr.questionnaire.id")
+    Optional<ResponseCounts> countForQuestionnaire(@Param("questionnaireId") String questionnaireId);
 }

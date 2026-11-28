@@ -10,14 +10,14 @@
   },
   "sections": [
     {
-      "id": "core-values",
+      "id": "hybrid-core-values",
       "title": {
         "en": "Core Values Selection", 
         "nl": "Kernwaarden Selectie" 
       },
       "questions": [
         {
-          "id": "core-values-selection",
+          "id": "hybrid-core-values-selection",
           "type": "multi-choice-selection",
           "text": {
             "en": "Core values are the driving forces that determine what you truly value in your life and work. They form your moral compass for choices and behavior. Therefore, choose a maximum of four core values that best suit you below.",

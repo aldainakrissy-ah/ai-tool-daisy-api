@@ -1,6 +1,7 @@
 package com.example.ai.tool.analysis.phase_two_api.controller;
 
 import com.example.ai.tool.analysis.phase_two_api.pojo.QuestionnaireDto;
+import com.example.ai.tool.analysis.phase_two_api.pojo.QuestionnaireSummaryDto;
 import com.example.ai.tool.analysis.phase_two_api.service.QuestionnaireService;
 import com.example.ai.tool.analysis.phase_two_api.service.QuestionnaireLoaderService;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -36,6 +37,12 @@ public class QuestionnaireController {
         }
     }
     
+    /** The admin list: every questionnaire with its counts, without sections and questions. */
+    @GetMapping("/summaries")
+    public List<QuestionnaireSummaryDto> getSummaries() {
+        return questionnaireService.getSummaries();
+    }
+
     @GetMapping("/{id}")
     public ResponseEntity<QuestionnaireDto> getQuestionnaire(@PathVariable String id) {
         try {
@@ -48,66 +55,43 @@ public class QuestionnaireController {
         }
     }
     
+    // Create, update and delete answer their errors through QuestionnaireExceptionHandler:
+    // 400 invalid request, 404 unknown questionnaire, 409 clash with existing data (with the IDs).
+
     @PostMapping("/create")
-    public ResponseEntity<?> createQuestionnaire(@RequestBody QuestionnaireDto questionnaireDto) {
-        try {
-            QuestionnaireDto createdQuestionnaire = questionnaireService.createQuestionnaire(questionnaireDto);
-            return ResponseEntity.status(HttpStatus.CREATED).body(createdQuestionnaire);
-        } catch (IllegalArgumentException e) {
-            return ResponseEntity.status(HttpStatus.CONFLICT).body(e.getMessage());
-        } catch (Exception e) {
-            log.error("Error creating questionnaire", e);
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).build();
-        }
+    public ResponseEntity<QuestionnaireDto> createQuestionnaire(@RequestBody QuestionnaireDto questionnaireDto) {
+        return ResponseEntity.status(HttpStatus.CREATED).body(questionnaireService.createQuestionnaire(questionnaireDto));
     }
-    
-    
+
     @PutMapping("/{id}")
-    public ResponseEntity<?> updateQuestionnaire(
+    public ResponseEntity<QuestionnaireDto> updateQuestionnaire(
             @PathVariable String id,
             @RequestBody QuestionnaireDto questionnaireDto) {
-        try {
-            QuestionnaireDto updatedQuestionnaire = questionnaireService.updateQuestionnaire(id, questionnaireDto);
-            return ResponseEntity.ok(updatedQuestionnaire);
-        } catch (IllegalArgumentException e) {
-            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(e.getMessage());
-        } catch (Exception e) {
-            log.error("Error updating questionnaire: {}", id, e);
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).build();
-        }
+        return ResponseEntity.ok(questionnaireService.updateQuestionnaire(id, questionnaireDto));
     }
-    
+
     @PutMapping("/{id}/upload")
-    public ResponseEntity<?> updateQuestionnaireWithUpload(
+    public ResponseEntity<QuestionnaireDto> updateQuestionnaireWithUpload(
             @PathVariable String id,
             @RequestBody JsonNode jsonNode) {
-        try {
-            // Parse the JSON directly
-            QuestionnaireDto questionnaireDto = questionnaireLoaderService.parseJsonToQuestionnaireDto(jsonNode);
-            
-            // Update the questionnaire
-            QuestionnaireDto updatedQuestionnaire = questionnaireService.updateQuestionnaire(id, questionnaireDto);
-            return ResponseEntity.ok(updatedQuestionnaire);
-            
-        } catch (IllegalArgumentException e) {
-            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(e.getMessage());
-        } catch (Exception e) {
-            log.error("Error updating questionnaire with upload: {}", id, e);
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body("Error processing questionnaire");
-        }
+        QuestionnaireDto questionnaireDto = questionnaireLoaderService.parseJsonToQuestionnaireDto(jsonNode);
+        return ResponseEntity.ok(questionnaireService.updateQuestionnaire(id, questionnaireDto));
     }
-    
+
+    /** The body of a Change ID request. */
+    public record ChangeIdRequest(String newId) {
+    }
+
+    /** Gives the questionnaire a new ID (only when it has no answers and is not from a backend file). */
+    @PostMapping("/{id}/change-id")
+    public ResponseEntity<QuestionnaireDto> changeId(@PathVariable String id, @RequestBody ChangeIdRequest request) {
+        return ResponseEntity.ok(questionnaireService.changeId(id, request == null ? null : request.newId()));
+    }
+
     @DeleteMapping("/{id}")
-    public ResponseEntity<?> deleteQuestionnaire(@PathVariable String id) {
-        try {
-            questionnaireService.deleteQuestionnaire(id);
-            return ResponseEntity.noContent().build();
-        } catch (IllegalArgumentException e) {
-            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(e.getMessage());
-        } catch (Exception e) {
-            log.error("Error deleting questionnaire: {}", id, e);
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).build();
-        }
+    public ResponseEntity<Void> deleteQuestionnaire(@PathVariable String id) {
+        questionnaireService.deleteQuestionnaire(id);
+        return ResponseEntity.noContent().build();
     }
     
     @PostMapping("/load-json")

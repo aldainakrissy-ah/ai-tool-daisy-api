@@ -1,5 +1,6 @@
 package com.example.ai.tool.analysis.phase_two_api.service;
 
+import com.example.ai.tool.analysis.phase_two_api.exception.QuestionnaireConflictException;
 import com.example.ai.tool.analysis.phase_two_api.pojo.*;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -73,8 +74,14 @@ public class QuestionnaireLoaderService {
         try {
             questionnaireService.createQuestionnaire(questionnaireDto);
             log.info("Successfully loaded questionnaire: {}", questionnaireDto.getId());
-        } catch (IllegalArgumentException e) {
-            log.warn("Questionnaire already exists: {}", questionnaireDto.getId());
+        } catch (QuestionnaireConflictException | IllegalArgumentException e) {
+            if (e instanceof QuestionnaireConflictException conflict
+                    && conflict.getReason() == QuestionnaireConflictException.Reason.ID_TAKEN) {
+                // the normal case on every start: files only create, they never overwrite admin edits
+                log.warn("Questionnaire already exists: {}", questionnaireDto.getId());
+            } else {
+                log.error("Questionnaire {} from {} not loaded: {}", questionnaireDto.getId(), fileName, e.getMessage());
+            }
         }
     }
 
