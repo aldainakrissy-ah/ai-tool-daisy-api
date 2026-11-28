@@ -2,8 +2,12 @@ package com.example.ai.tool.analysis.phase_two_api.service;
 
 import com.example.ai.tool.analysis.phase_two_api.entity.*;
 import com.example.ai.tool.analysis.phase_two_api.pojo.*;
+import com.example.ai.tool.analysis.phase_two_api.exception.QuestionnaireConflictException;
+import com.example.ai.tool.analysis.phase_two_api.exception.QuestionnaireNotFoundException;
 import com.example.ai.tool.analysis.phase_two_api.repository.QuestionRepository;
 import com.example.ai.tool.analysis.phase_two_api.repository.QuestionnaireRepository;
+import com.example.ai.tool.analysis.phase_two_api.repository.QuestionnaireRepository.IdOwner;
+import com.example.ai.tool.analysis.phase_two_api.repository.QuestionnaireResponseRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -20,6 +24,8 @@ public class QuestionnaireService {
 
     private final QuestionnaireRepository questionnaireRepository;
     private final QuestionRepository questionRepository;
+    private final QuestionnaireResponseRepository responseRepository;
+    private final QuestionnaireFiles questionnaireFiles;
 
     @Transactional(readOnly = true)
     public List<QuestionnaireDto> getAllActiveQuestionnaires() {
@@ -29,36 +35,184 @@ public class QuestionnaireService {
                 .collect(Collectors.toList());
     }
 
+    /**
+     * Every questionnaire for the admin list, with its section, question, response and client counts. Three queries
+     * in all (the questionnaires, then one grouped count each); sections and questions are not loaded.
+     */
+    @Transactional(readOnly = true)
+    public List<QuestionnaireSummaryDto> getSummaries() {
+        Map<String, QuestionnaireRepository.StructureCounts> structure = questionnaireRepository.countSectionsAndQuestions()
+                .stream().collect(Collectors.toMap(QuestionnaireRepository.StructureCounts::getId, c -> c));
+        Map<String, QuestionnaireResponseRepository.ResponseCounts> answers = responseRepository.countPerQuestionnaire()
+                .stream().collect(Collectors.toMap(QuestionnaireResponseRepository.ResponseCounts::getId, c -> c));
+        return questionnaireRepository.findAll().stream().map(questionnaire -> {
+            Optional<QuestionnaireRepository.StructureCounts> s = Optional.ofNullable(structure.get(questionnaire.getId()));
+            Optional<QuestionnaireResponseRepository.ResponseCounts> r = Optional.ofNullable(answers.get(questionnaire.getId()));
+            return new QuestionnaireSummaryDto(questionnaire.getId(), toLocalizedTextDto(questionnaire.getTitle()),
+                    questionnaire.getIsActive(), questionnaire.getVersion(),
+                    count(s, QuestionnaireRepository.StructureCounts::getSections),
+                    count(s, QuestionnaireRepository.StructureCounts::getQuestions),
+                    count(r, QuestionnaireResponseRepository.ResponseCounts::getResponses),
+                    count(r, QuestionnaireResponseRepository.ResponseCounts::getClients),
+                    questionnaireFiles.isFromFile(questionnaire.getId()));
+        }).toList();
+    }
+
+    /** A count from a grouped query; 0 when the questionnaire has no row there (nothing to count). */
+    private static <T> long count(Optional<T> counts, java.util.function.Function<T, Long> value) {
+        return counts.map(value).orElse(0L);
+    }
+
     @Transactional(readOnly = true)
     public Optional<QuestionnaireDto> getQuestionnaireById(String id) {
         return questionnaireRepository.findByIdWithDetails(id)
                 .map(this::convertToDto);
     }
 
+    /**
+     * Creates a questionnaire. Everything is checked before anything is saved: the ID format (400), IDs repeated
+     * inside the request (400), a taken questionnaire ID (409), and section or question IDs that already belong to
+     * another questionnaire (409). Saving such a section would otherwise move it, with its questions, out of the
+     * other questionnaire.
+     */
     @Transactional
     public QuestionnaireDto createQuestionnaire(QuestionnaireDto questionnaireDto) {
+        QuestionnaireIds.requireValid(questionnaireDto.getId());
         if (questionnaireRepository.existsById(questionnaireDto.getId())) {
-            throw new IllegalArgumentException("Questionnaire with ID " + questionnaireDto.getId() + " already exists");
+            throw QuestionnaireConflictException.idTaken(questionnaireDto.getId());
         }
 
         Questionnaire questionnaire = convertToEntity(questionnaireDto);
+        List<String> sectionIds = questionnaire.getSections().stream().map(Section::getId).toList();
+        List<String> questionIds = questionnaire.getSections().stream()
+                .flatMap(section -> section.getQuestions().stream()).map(Question::getId).toList();
+        requireNoRepeats("section", sectionIds);
+        requireNoRepeats("question", questionIds);
+        requireNotOwnedByOthers(questionnaire.getId(), sectionIds, questionIds);
+
         Questionnaire savedQuestionnaire = questionnaireRepository.save(questionnaire);
         return convertToDto(savedQuestionnaire);
     }
 
+    /**
+     * Updates a questionnaire in place (404 when unknown). A new section whose ID already belongs to another
+     * questionnaire is refused (409) before anything changes; a new question whose ID is taken gets a random ID
+     * instead ({@link #newQuestionId}).
+     */
     @Transactional
     public QuestionnaireDto updateQuestionnaire(String id, QuestionnaireDto questionnaireDto) {
         Questionnaire existingQuestionnaire = questionnaireRepository.findById(id)
-                .orElseThrow(() -> new IllegalArgumentException("Questionnaire not found: " + id));
+                .orElseThrow(() -> new QuestionnaireNotFoundException(id));
+
+        if (questionnaireDto.getSections() != null) {
+            Set<String> ownSections = existingQuestionnaire.getSections().stream().map(Section::getId).collect(Collectors.toSet());
+            List<String> newSectionIds = questionnaireDto.getSections().stream().map(SectionDto::getId)
+                    .filter(sectionId -> sectionId != null && !ownSections.contains(sectionId)).toList();
+            requireNoRepeats("section", questionnaireDto.getSections().stream().map(SectionDto::getId)
+                    .filter(Objects::nonNull).toList());
+            requireNotOwnedByOthers(id, newSectionIds, List.of());
+        }
 
         updateQuestionnaireFields(existingQuestionnaire, questionnaireDto);
         Questionnaire savedQuestionnaire = questionnaireRepository.save(existingQuestionnaire);
         return convertToDto(savedQuestionnaire);
     }
 
+    /**
+     * Deletes a questionnaire nobody has answered. Unknown is 404; answered is 409 with the number of clients, checked
+     * first instead of relying on the database's foreign key (which gave a 500).
+     */
     @Transactional
     public void deleteQuestionnaire(String id) {
+        requireExists(id);
+        requireNoResponses(id, "cannot be deleted");
         questionnaireRepository.deleteById(id);
+    }
+
+    /** 404 when there is no questionnaire with this ID. */
+    private void requireExists(String id) {
+        if (!questionnaireRepository.existsById(id)) {
+            throw new QuestionnaireNotFoundException(id);
+        }
+    }
+
+    /**
+     * 409 when clients have answered the questionnaire (their answers refer to it). One query for both the check and
+     * the number of clients in the message; {@code refusal} completes it, e.g. "cannot be deleted".
+     */
+    private void requireNoResponses(String id, String refusal) {
+        responseRepository.countForQuestionnaire(id).ifPresent(counts -> {
+            throw QuestionnaireConflictException.hasResponses(id, counts.getClients() == null ? 0 : counts.getClients(), refusal);
+        });
+    }
+
+    /**
+     * Gives a questionnaire a new ID, keeping its sections and questions (their IDs stay the same). Refused before
+     * anything changes when: the questionnaire is unknown (404); the new ID is invalid or the same (400); it comes
+     * from a backend file, whose ID must change in the file (409); the new ID is taken (409); clients have answered
+     * it, because answers and saved Prompt 1 results refer to the ID (409). Then, in one transaction: the row is
+     * copied under the new ID, the sections are moved to it and the old row is deleted; any failure rolls all back.
+     */
+    @Transactional
+    public QuestionnaireDto changeId(String id, String newId) {
+        requireExists(id);
+        QuestionnaireIds.requireValid(newId);
+        if (id.equals(newId)) {
+            throw new IllegalArgumentException("The new ID is the same as the current one: " + id);
+        }
+        String file = questionnaireFiles.fileOf(id);
+        if (file != null) {
+            throw QuestionnaireConflictException.fromFile(id, file);
+        }
+        if (questionnaireRepository.existsById(newId)) {
+            throw QuestionnaireConflictException.idTaken(newId);
+        }
+        requireNoResponses(id, "keeps its ID");
+
+        if (questionnaireRepository.copyWithNewId(id, newId) != 1) {
+            throw new IllegalStateException("Questionnaire " + id + " could not be copied to " + newId);
+        }
+        int sections = questionnaireRepository.moveSections(id, newId);
+        questionnaireRepository.deleteRowOnly(id);
+        log.info("Questionnaire {} now has ID {} ({} sections moved)", id, newId, sections);
+        return getQuestionnaireById(newId).orElseThrow();
+    }
+
+    /** 400 when the same section or question ID appears twice in one request. */
+    private static void requireNoRepeats(String kind, List<String> ids) {
+        Set<String> seen = new HashSet<>();
+        List<String> repeated = ids.stream().filter(id -> !seen.add(id)).distinct().toList();
+        if (!repeated.isEmpty()) {
+            throw new IllegalArgumentException("Each " + kind + " ID may be used only once in a questionnaire: "
+                    + String.join(", ", repeated));
+        }
+    }
+
+    /**
+     * 409 when any of these section or question IDs belongs to a questionnaire other than {@code questionnaireId}.
+     * One query per kind; all clashes are reported together.
+     */
+    private void requireNotOwnedByOthers(String questionnaireId, Collection<String> sectionIds, Collection<String> questionIds) {
+        List<String> ids = new ArrayList<>();
+        List<String> descriptions = new ArrayList<>();
+        collectOwnedByOthers("section", sectionIds.isEmpty() ? List.of() : questionnaireRepository.findSectionOwners(sectionIds),
+                questionnaireId, ids, descriptions);
+        collectOwnedByOthers("question", questionIds.isEmpty() ? List.of() : questionnaireRepository.findQuestionOwners(questionIds),
+                questionnaireId, ids, descriptions);
+        if (!ids.isEmpty()) {
+            throw QuestionnaireConflictException.idsTaken(ids, descriptions);
+        }
+    }
+
+    private static void collectOwnedByOthers(String kind, List<IdOwner> owners, String questionnaireId,
+                                             List<String> ids, List<String> descriptions) {
+        owners.stream()
+                .filter(owner -> !questionnaireId.equals(owner.getOwner()))
+                .sorted(Comparator.comparing(IdOwner::getId))
+                .forEach(owner -> {
+                    ids.add(owner.getId());
+                    descriptions.add(kind + " " + owner.getId() + " (" + owner.getOwner() + ")");
+                });
     }
 
     private QuestionnaireDto convertToDto(Questionnaire questionnaire) {

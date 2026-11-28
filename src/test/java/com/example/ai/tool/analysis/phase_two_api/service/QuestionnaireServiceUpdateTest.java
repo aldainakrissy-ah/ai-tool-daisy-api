@@ -6,6 +6,7 @@ import com.example.ai.tool.analysis.phase_two_api.entity.Section;
 import com.example.ai.tool.analysis.phase_two_api.pojo.QuestionnaireDto;
 import com.example.ai.tool.analysis.phase_two_api.repository.QuestionRepository;
 import com.example.ai.tool.analysis.phase_two_api.repository.QuestionnaireRepository;
+import com.example.ai.tool.analysis.phase_two_api.repository.QuestionnaireResponseRepository;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -48,7 +49,7 @@ class QuestionnaireServiceUpdateTest {
         when(questions.existsById(anyString())).thenAnswer(call -> otherQuestionIds.contains(call.<String>getArgument(0))
                 || table.values().stream().flatMap(q -> q.getSections().stream()).flatMap(s -> s.getQuestions().stream())
                 .anyMatch(q -> q.getId().equals(call.getArgument(0))));
-        service = new QuestionnaireService(questionnaires, questions);
+        service = new QuestionnaireService(questionnaires, questions, mock(QuestionnaireResponseRepository.class), mock(QuestionnaireFiles.class));
         loader = new QuestionnaireLoaderService(new DefaultResourceLoader(), objectMapper, service);
     }
 

@@ -86,13 +86,13 @@
         "nl": "Kinderen ontwikkelen hun gevoel van veiligheid, vertrouwen en verbondenheid in relatie tot hun omgeving. Deze vragen richten zich op de emotionele basis en hoe je kind omgaat met nabijheid, stress, boosheid en verdriet."
       },
       "questions": [
-        { "id": "emotional-q1", "type": "text", "text": { "en": "4.1 How does your child seek contact or closeness with parents or caregivers?", "nl": "4.1 Hoe zoekt je kind contact of nabijheid bij ouders of verzorgers?" } },
-        { "id": "emotional-q2", "type": "text", "text": { "en": "4.2 How does your child react to stressful or unexpected situations?", "nl": "4.2 Hoe reageert je kind op stressvolle of onverwachte situaties?" } },
-        { "id": "emotional-q3", "type": "text", "text": { "en": "4.3 Can your child easily calm down after tension or overstimulation?", "nl": "4.3 Kan je kind gemakkelijk tot rust komen na spanning of overprikkeling?" } },
-        { "id": "emotional-q4", "type": "text", "text": { "en": "4.4 How does your child show anger or frustration?", "nl": "4.4 Hoe toont je kind boosheid of frustratie?" } },
-        { "id": "emotional-q5", "type": "text", "text": { "en": "4.5 How does your child show sadness or hurt feelings?", "nl": "4.5 Hoe toont je kind verdriet of zich gekwetst voelen?" } },
-        { "id": "emotional-q6", "type": "text", "text": { "en": "4.6 Is your child easily anxious or vigilant in social situations?", "nl": "4.6 Is je kind snel angstig of waakzaam in sociale situaties?" } },
-        { "id": "emotional-q7", "type": "text", "text": { "en": "4.7 How does your child experience saying goodbye or changes in the environment?", "nl": "4.7 Hoe ervaart je kind afscheid nemen of veranderingen in de omgeving?" } }
+        { "id": "child-emotional-q1", "type": "text", "text": { "en": "4.1 How does your child seek contact or closeness with parents or caregivers?", "nl": "4.1 Hoe zoekt je kind contact of nabijheid bij ouders of verzorgers?" } },
+        { "id": "child-emotional-q2", "type": "text", "text": { "en": "4.2 How does your child react to stressful or unexpected situations?", "nl": "4.2 Hoe reageert je kind op stressvolle of onverwachte situaties?" } },
+        { "id": "child-emotional-q3", "type": "text", "text": { "en": "4.3 Can your child easily calm down after tension or overstimulation?", "nl": "4.3 Kan je kind gemakkelijk tot rust komen na spanning of overprikkeling?" } },
+        { "id": "child-emotional-q4", "type": "text", "text": { "en": "4.4 How does your child show anger or frustration?", "nl": "4.4 Hoe toont je kind boosheid of frustratie?" } },
+        { "id": "child-emotional-q5", "type": "text", "text": { "en": "4.5 How does your child show sadness or hurt feelings?", "nl": "4.5 Hoe toont je kind verdriet of zich gekwetst voelen?" } },
+        { "id": "child-emotional-q6", "type": "text", "text": { "en": "4.6 Is your child easily anxious or vigilant in social situations?", "nl": "4.6 Is je kind snel angstig of waakzaam in sociale situaties?" } },
+        { "id": "child-emotional-q7", "type": "text", "text": { "en": "4.7 How does your child experience saying goodbye or changes in the environment?", "nl": "4.7 Hoe ervaart je kind afscheid nemen of veranderingen in de omgeving?" } }
       ]
     },
     {
