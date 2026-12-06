@@ -1,5 +1,6 @@
 package com.example.ai.tool.analysis.ai_tool_daisy_api.service;
 
+import com.example.ai.tool.analysis.ai_tool_daisy_api.service.Prompt1ExperimentService.IntakeFile;
 import com.example.ai.tool.analysis.phase_two_api.pojo.QuestionnaireDto;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -10,17 +11,20 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 
 /**
  * Jan's release files for the tests. They are confidential, so they are not in the repository: the tests read the
- * turn configuration from PROMPT1_TURNS_CONFIG (a local copy of e.g. turns-v0139.json) and the other release files
+ * turn configuration from PROMPT1_TURNS_CONFIG (a local copy of e.g. turns-v0157.json) and the other release files
  * from KNOWLEDGE_MARKDOWN_DIR, and are skipped when these are not set, like the replay tests.
  */
 final class Prompt1TestFiles {
 
-    /** The files of the current release (P1-v0.139, backend v07). */
-    static final String SYSTEM_MESSAGE = "DAISY_Prompt_1_v0.139_compact.md";
+    /** The files of the current release (P1-v0.157, backend v09w). */
+    static final String RELEASE = "P1-v0.157";
+    static final String SYSTEM_MESSAGE = "DAISY_Prompt_1_v0.157_compact.md";
     static final String DOC18 = "18_werkbestanden_format.md";
     static final String SCHEMA = "Structured_JSON_Prompt_1_production_v1.json";
     static final String B2_MATRIX = "07_B2_matrix.tsv";
@@ -48,10 +52,41 @@ final class Prompt1TestFiles {
 
     /** The current release from the local files, as a run uses it (document versions as given). */
     static Prompt1Release release(Path sources, Map<String, String> documentVersions) throws IOException {
-        return Prompt1Release.of(null, "P1-v0.139", Files.readAllBytes(turnConfigFile()),
+        return Prompt1Release.of(null, RELEASE, Files.readAllBytes(turnConfigFile()),
                 Files.readString(sources.resolve(SYSTEM_MESSAGE)), SYSTEM_MESSAGE,
                 Files.readString(sources.resolve(DOC18)), Files.readString(sources.resolve(SCHEMA)),
                 Files.readString(sources.resolve(B2_MATRIX)), documentVersions);
+    }
+
+    /** The SM version of an SM text or an SM cut: its "VERSION: 0.157 — …" line up to the dash ("" when absent). */
+    static String smVersion(String sm) {
+        return sm.lines().filter(line -> line.startsWith("VERSION:")).findFirst()
+                .map(line -> line.substring("VERSION:".length()).split("—")[0].strip()).orElse("");
+    }
+
+    /**
+     * Whether the replay run used the SM version of our release. Jan's example runs can be one SM version older
+     * (pg_run45: v0.156) than the release (v0.157): then the SM cut cannot be identical, and the replays compare every
+     * file and message except the SM text.
+     */
+    static boolean sameSmAsRun(Path replay, String releaseSm) throws IOException {
+        return smVersion(Files.readString(replay.resolve("prompts/A1.sm.txt"))).equals(smVersion(releaseSm));
+    }
+
+    /**
+     * The client files of a replay in Jan's order: the personal data ("…persoonlijke_gegevens…json"), then the intake
+     * questionnaire ("…intake_vragenlijst.json"), found by name in the intake folder (Klaas, Isabell, …).
+     */
+    static List<IntakeFile> intakeFiles(Path dir) throws IOException {
+        List<IntakeFile> files = new ArrayList<>();
+        for (String part : List.of("persoonlijke_gegevens", "intake_vragenlijst")) {
+            try (var listing = Files.list(dir)) {
+                Path file = listing.filter(p -> p.getFileName().toString().contains(part) && p.toString().endsWith(".json"))
+                        .findFirst().orElseThrow(() -> new IllegalStateException("no *" + part + "*.json in PROMPT1_INTAKE_DIR"));
+                files.add(new IntakeFile(file.getFileName().toString(), Files.readAllBytes(file)));
+            }
+        }
+        return files;
     }
 
     /** A mapper that ignores unknown fields, as the questionnaire definition has more than its DTOs. */

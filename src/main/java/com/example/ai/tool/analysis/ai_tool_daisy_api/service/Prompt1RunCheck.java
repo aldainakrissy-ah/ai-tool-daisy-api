@@ -41,7 +41,16 @@ public final class Prompt1RunCheck {
     private static final Set<String> MODEL_FILES = Set.of("tasks.tsv", "meanings.tsv", "links.tsv", "grouping.tsv",
             "directions.tsv", "cts_admission.tsv", "priority.tsv", "ie_core_filter.tsv", "ie_ftf_cells.tsv",
             "a1_selection.tsv", "heta_canon.tsv", "heta_cells.tsv", "b2_needs.tsv", "b2_coverage.tsv",
-            "a3_candidates.tsv", "a3_evidence_basis.tsv", "a3_decisions.tsv");
+            "a3_candidates.tsv", "a3_evidence_basis.tsv", "a3_decisions.tsv",
+            "priority_grounds.tsv", "ie_cell_check.tsv", "a1_object.tsv", "complaint_thread.tsv");  // v09h, v09i, v09l, v09p
+    /** v09p: words of a complaint quote that never name the complaint itself. */
+    private static final Set<String> GENERIC = Set.of("klacht", "klachten", "last", "pijn", "probleem", "problemen", "deze", "mijn");
+    private static final Pattern WORD4 = Pattern.compile("[a-zà-ÿ]{4,}");
+    private static final Pattern SPEAKS_OF_COMPLAINT = Pattern.compile("\\b(klacht\\w*|last)\\b", Pattern.UNICODE_CHARACTER_CLASS);
+    /** v09a: a Step 2 basis opens with its own grounds ("G3, G4: …", "G4, veranderwens: …" or "geen grond: …"). */
+    private static final Pattern OWN_GROUNDS = Pattern.compile(
+            "^\\s*(?:(G[1-4](?:\\s*,\\s*G[1-4])*)(?:\\s*,\\s*veranderwens)?|geen grond)\\s*:", Pattern.CASE_INSENSITIVE);
+    private static final Pattern GROUND_ID = Pattern.compile("G[1-4]");
     private static final Pattern ELEM_ROW = Pattern.compile(
             "-\\s*(\\d+\\.\\d+-A(\\d+)-([EQC])\\d+)\\s*\\|\\s*(\\w+)\\s*\\|\\s*(required|not required)");
     private static final Pattern OVERLAP = Pattern.compile("(M\\w+)\\s*(?:→|->)\\s*(FD_\\d+)\\s*\\(([^)]*)\\)");
@@ -125,8 +134,18 @@ public final class Prompt1RunCheck {
         return value;
     }
 
+    /** Text without capitals, spaces and punctuation (Python's Unicode {@code \W}: letters such as ë and é stay). */
     private static String loose(String s) {
-        return s.toLowerCase(Locale.ROOT).replaceAll("[\\W_]+", "");
+        return s.toLowerCase(Locale.ROOT).replaceAll("(?U)[\\W_]+", "");
+    }
+
+    private static Set<String> words(String s) {
+        Set<String> out = new HashSet<>();
+        Matcher m = WORD4.matcher(Objects.toString(s, "").toLowerCase(Locale.ROOT));
+        while (m.find()) {
+            out.add(m.group());
+        }
+        return out;
     }
 
     /** Literal in a source: fine. Equal after ignoring capitals, spaces and punctuation: warning. Otherwise: problem. */
@@ -140,6 +159,141 @@ public final class Prompt1RunCheck {
         } else {
             bad(label + ": excerpt niet in de bron");
         }
+    }
+
+    /**
+     * v09p (SM v0.154, 3.2 COMPLAINT THREAD): the file exists from Step 1; per thread row, the anchor exists, its quote
+     * is in the anchor's subsection and the name quote in a listed answer, both quotes share an own name of the
+     * complaint, every listed answer speaks of "de klachten", and every meaning of a listed answer links to the anchor
+     * exactly when it speaks of the complaint; a complaint_thread link outside the listed answers is wrong.
+     */
+    private void checkComplaintThread(Map<String, String> files, boolean step1, Map<String, Map<String, String>> obs,
+                                      Map<String, Map<String, String>> means, Map<String, Map<String, String>> links) {
+        if (!files.containsKey("complaint_thread.tsv") && step1) {
+            bad("ontbrekend werkbestand: complaint_thread.tsv (SM v0.154; alleen de kopregel als er geen klachtdraad is)");
+        }
+        Set<String> threadObs = new HashSet<>();
+        java.util.function.BiPredicate<String, String> threadLink = (m, a) -> links.values().stream()
+                .anyMatch(l -> get(l, "from_meaning_id").equals(m) && get(l, "to_meaning_id").equals(a)
+                        && get(l, "scope").contains("complaint_thread"));
+        for (Map<String, String> t : tsv(files, "complaint_thread.tsv", false)) {
+            String a = get(t, "anchor_meaning_id").strip();
+            List<String> listed = ids(t.get("observation_ids"));
+            threadObs.addAll(listed);
+            if (!means.containsKey(a)) {
+                bad("klachtdraad: anker " + a + " bestaat niet");
+                continue;
+            }
+            Map<String, String> anchorObs = obs.get(get(means.get(a), "observation_id"));
+            String section = anchorObs == null ? null : anchorObs.get("source_context");
+            List<String> sectionTexts = obs.values().stream().filter(o -> Objects.equals(o.get("source_context"), section))
+                    .map(o -> sourceText(o)).toList();
+            List<String> listedTexts = listed.stream().filter(o -> obs.containsKey(o)).map(o -> sourceText(obs.get(o))).toList();
+            if (sectionTexts.stream().noneMatch(x -> loose(x).contains(loose(get(t, "anchor_quote"))))) {
+                bad("klachtdraad " + a + ": anchor_quote staat niet in de subsectie van het anker");
+            }
+            if (listedTexts.stream().noneMatch(x -> loose(x).contains(loose(get(t, "name_quote"))))) {
+                bad("klachtdraad " + a + ": name_quote staat niet in een genoemd antwoord");
+            }
+            Set<String> shared = new HashSet<>();
+            for (String w : words(get(t, "name_quote"))) {
+                for (String v : words(get(t, "anchor_quote"))) {
+                    if (!GENERIC.contains(w) && !GENERIC.contains(v) && (w.startsWith(v) || v.startsWith(w))) {
+                        shared.add(w);
+                    }
+                }
+            }
+            if (shared.isEmpty()) {
+                bad("klachtdraad " + a + ": name_quote en anchor_quote delen geen eigen naam van de klacht (niet klacht, last, pijn of probleem)");
+            }
+            for (String o : listed) {
+                if (!obs.containsKey(o)) {
+                    bad("klachtdraad " + a + ": onbekende observatie " + o);
+                    continue;
+                }
+                if (!sourceText(obs.get(o)).toLowerCase(Locale.ROOT).contains("klachten")) {
+                    bad("klachtdraad " + a + ": " + o + " spreekt niet van 'de klachten'");
+                }
+                for (Map.Entry<String, Map<String, String>> e : means.entrySet()) {
+                    String m = e.getKey();
+                    if (!get(e.getValue(), "observation_id").equals(o) || m.equals(a)) {
+                        continue;
+                    }
+                    String excerpt = get(e.getValue(), "source_excerpt");
+                    Set<String> own = words(excerpt);
+                    boolean speaks = SPEAKS_OF_COMPLAINT.matcher(excerpt.toLowerCase(Locale.ROOT)).find()
+                            || own.stream().anyMatch(w -> shared.contains(w))
+                            || own.stream().anyMatch(w -> shared.stream().anyMatch(x -> w.startsWith(x) || x.startsWith(w)));
+                    boolean has = threadLink.test(m, a);
+                    if (!speaks) {
+                        if (has) {
+                            bad("klachtdraad " + a + ": " + m + " (" + o + ") spreekt niet van de klacht en krijgt geen complaint_thread-link");
+                        }
+                        continue;
+                    }
+                    if (!has) {
+                        bad("klachtdraad " + a + ": " + m + " (" + o + ") mist de link naar het anker (relation qualifies, scope complaint_thread)");
+                    }
+                }
+            }
+        }
+        for (Map<String, String> l : links.values()) {
+            if (get(l, "scope").contains("complaint_thread") && !threadObs.contains(get(l, "observation_id"))) {
+                bad(get(l, "link_id") + ": complaint_thread-link bij " + get(l, "observation_id") + ", dat niet in complaint_thread.tsv staat");
+            }
+        }
+    }
+
+    /**
+     * v09l (SM v0.152): the 7.3 findings follow from a1_object.tsv by the fixed rule: an own FTF → secondary; occasion at
+     * each FTF while another candidate is object there → redundant; otherwise secondary. Every shared FTF × candidate
+     * needs its a1_object.tsv row.
+     */
+    private void checkSecondaryFindings(Map<String, String> files, String primary, Map<String, List<String>> cands,
+                                        List<Map<String, String>> sel) {
+        if (!files.containsKey("a1_object.tsv")) {
+            bad("7.3: a1_object.tsv ontbreekt (SM v0.152)");
+            return;
+        }
+        Map<String, String> roles = new HashMap<>();
+        stripped(files.get("a1_object.tsv")).forEach(r -> roles.put(r.get("ftf_id") + "|" + r.get("ie_ref"), r.get("role")));
+        Map<String, List<String>> set = new LinkedHashMap<>(cands);
+        set.putIfAbsent(primary, List.of());
+        for (Map.Entry<String, List<String>> e : set.entrySet()) {
+            String ie = e.getKey();
+            if (ie.equals(primary)) {
+                continue;
+            }
+            java.util.function.Function<String, List<String>> others = f -> set.entrySet().stream()
+                    .filter(o -> !o.getKey().equals(ie) && o.getValue().contains(f)).map(o -> o.getKey()).toList();
+            List<String> mine = e.getValue();
+            mine.stream().filter(f -> !others.apply(f).isEmpty() && !roles.containsKey(f + "|" + ie))
+                    .forEach(f -> bad("7.3: a1_object.tsv mist " + f + " × " + ie));
+            String want;
+            if (mine.stream().anyMatch(f -> others.apply(f).isEmpty())) {
+                want = "secondary";
+            } else if (!mine.isEmpty() && mine.stream().allMatch(f -> "occasion".equals(roles.get(f + "|" + ie))
+                    && others.apply(f).stream().anyMatch(o -> "object".equals(roles.get(f + "|" + o))))) {
+                want = "redundant";
+            } else {
+                want = "secondary";
+            }
+            sel.stream().filter(r -> get(r, "step").startsWith("7.3") && get(r, "ie_ref").equals(ie)).findFirst()
+                    .map(r -> get(r, "finding").strip())
+                    .filter(got -> !got.equals(want))
+                    .ifPresent(got -> bad("7.3: " + ie + " is " + got + ", maar volgt uit a1_object.tsv als " + want));
+        }
+    }
+
+    /** Rows with stripped values (Jan's {@code dict(zip(head, [x.strip() …]))}); none for a missing file. */
+    private static List<Map<String, String>> stripped(String text) {
+        List<Map<String, String>> out = new ArrayList<>();
+        for (Map<String, String> row : Prompt1Tsv.rows(text)) {
+            Map<String, String> r = new LinkedHashMap<>();
+            row.forEach((k, v) -> r.put(k, v.strip()));
+            out.add(r);
+        }
+        return out;
     }
 
     /** "KEY: 02:B.2 Process Thinking" → "02:B.2". */
@@ -318,16 +472,42 @@ public final class Prompt1RunCheck {
                 warn(get(m, "meaning_id") + ": admission_basis leeg");
             }
         }
+        if (req.test(1)) {  // v08n: Step 1 is complete only when every Step 0 observation has at least one meaning (SM 3.1)
+            Set<String> have = new HashSet<>();
+            means.values().forEach(m -> {
+                have.add(get(m, "observation_id"));
+                have.addAll(ids(m.get("carrier_observation_ids")));
+            });
+            List<String> miss = obs.keySet().stream().filter(o -> !have.contains(o)).toList();
+            if (!miss.isEmpty()) {
+                bad("stap 1: " + miss.size() + " observaties zonder betekenis, vanaf " + miss.get(0) + ": "
+                        + String.join(", ", miss.subList(0, Math.min(40, miss.size()))) + (miss.size() > 40 ? " …" : "")
+                        + " (geef elke observatie minstens één betekenis, SM 3.1)");
+            }
+        }
         for (Map<String, String> l : links.values()) {
             for (String k : List.of("from_meaning_id", "to_meaning_id")) {
                 if (!means.containsKey(get(l, k))) {
                     bad(get(l, "link_id") + ": " + k + " resolvet niet");
                 }
             }
-            if (obs.containsKey(get(l, "observation_id"))) {
-                excerptCheck(get(l, "link_id"), get(l, "source_excerpt"), List.of(sourceText(obs.get(get(l, "observation_id")))));
+            if (obs.containsKey(get(l, "observation_id"))) {  // v08x: a QUESTION_STRUCTURE link (SM 3.2) quotes the referring question
+                Map<String, String> o = obs.get(get(l, "observation_id"));
+                List<String> texts = new ArrayList<>(List.of(sourceText(o)));
+                if (get(l, "scope").toLowerCase(Locale.ROOT).contains("question_structure")) {
+                    try {
+                        JsonNode q = MAPPER.readTree(get(o, "source_value")).get("question");
+                        if (q != null && q.isTextual()) {
+                            texts.add(q.textValue());
+                        }
+                    } catch (Exception e) {
+                        // no question to quote
+                    }
+                }
+                excerptCheck(get(l, "link_id"), get(l, "source_excerpt"), texts);
             }
         }
+        checkComplaintThread(files, req.test(1), obs, means, links);
         List<String> fc = means.entrySet().stream().filter(e -> "functional_contribution".equals(e.getValue().get("admission")))
                 .map(e -> e.getKey()).toList();
         Map<String, Map<String, String>> dirs = new LinkedHashMap<>();
@@ -386,6 +566,13 @@ public final class Prompt1RunCheck {
                             .forEach(x -> bad("3.5: overlap " + mm + " noemt onbekende " + x));
                 }
             }
+            dirs.forEach((d, rec) -> {  // v07c: fixed values of SM 3.5
+                if (rec.containsKey("basis_type")
+                        && !List.of("single_contribution", "same_functioning", "source_continuity").contains(get(rec, "basis_type"))) {
+                    bad("3.5: " + d + " basis_type '" + get(rec, "basis_type")
+                            + "' is geen vaste waarde (single_contribution, same_functioning, source_continuity)");
+                }
+            });
             // ---- 3.7A CTS admission
             Map<String, Map<String, String>> adm = new LinkedHashMap<>();
             tsv(files, "cts_admission.tsv", true).forEach(a -> adm.put(get(a, "direction_id"), a));
@@ -455,6 +642,11 @@ public final class Prompt1RunCheck {
                     warn("stap 2: " + d + " zonder canon_locators");
                 }
             }
+            prio.forEach((d, p) -> {  // v07c: fixed values of SM Step 2
+                if (!List.of("dominant", "non_dominant").contains(get(p, "priority_status"))) {
+                    bad("stap 2: " + d + " priority_status '" + get(p, "priority_status") + "' is geen vaste waarde (dominant, non_dominant)");
+                }
+            });
             prio.forEach((d, p) -> {
                 if ("dominant".equals(get(p, "priority_status"))) {
                     domDirs.add(d);
@@ -465,10 +657,36 @@ public final class Prompt1RunCheck {
             }
             List<String> admP = admitted.stream().filter(d -> prio.containsKey(d)).toList();
             if (admP.size() >= 2 && admP.stream().allMatch(d -> "dominant".equals(get(prio.get(d), "priority_status")))) {
-                bad("stap 2: alle " + admP.size() + " opgenomen richtingen dominant; vergelijk opnieuw op de gronden G1–G4");
+                // v09h (SM v0.150): the backend compares; all equal is allowed (Step 7 decides further)
+                warn("stap 2: alle " + admP.size() + " opgenomen richtingen dominant (geen onderscheid na stap 3)");
+            }
+            if (!files.containsKey("priority_grounds.tsv")) {
+                bad("stap 2: priority_grounds.tsv ontbreekt (SM v0.150)");
             }
             new TreeSet<>(domDirs).stream().filter(d -> !GROUND.matcher(get(prio.get(d), "basis")).find())
                     .forEach(d -> warn("stap 2: dominante " + d + " noemt geen grond G1–G4 in basis"));
+            // v09a (SM v0.148): every basis opens with its own grounds; a cluster with more grounds never ends lower
+            Map<String, Integer> grounds = new LinkedHashMap<>();
+            for (String d : admP) {
+                Matcher m = OWN_GROUNDS.matcher(get(prio.get(d), "basis"));
+                if (!m.lookingAt()) {
+                    bad("stap 2: basis van " + d + " begint niet met de eigen gronden ('G3, G4: …' of 'geen grond: …')");
+                    continue;
+                }
+                Set<String> found = new HashSet<>();
+                Matcher g = GROUND_ID.matcher(m.group(1) == null ? "" : m.group(1));
+                while (g.find()) {
+                    found.add(g.group());
+                }
+                grounds.put(d, found.size());
+            }
+            List<Integer> dominantGrounds = domDirs.stream().filter(d -> grounds.containsKey(d)).map(d -> grounds.get(d)).toList();
+            if (!dominantGrounds.isEmpty()) {
+                int least = Collections.min(dominantGrounds);
+                admP.stream().filter(d -> grounds.containsKey(d) && !domDirs.contains(d) && grounds.get(d) > least)
+                        .forEach(d -> bad("stap 2: " + d + " heeft " + grounds.get(d) + " gronden, meer dan een dominante richting ("
+                                + least + "), maar is non_dominant (SM stap 2, stap 1 van de vergelijking)"));
+            }
         }
         if (req.test(3)) {
             admitted.forEach(d -> ftfOf.put(d, String.format("FTF_%03d", Prompt1Tsv.number(d))));
@@ -528,7 +746,7 @@ public final class Prompt1RunCheck {
                     if (m.group(5).equals("required")) {
                         reqel.computeIfAbsent(ie, k -> new LinkedHashMap<>()).computeIfAbsent(m.group(2), k -> new ArrayList<>()).add(rid);
                     }
-                    if (m.group(3).equals("E")) {
+                    if (m.group(3).equals("E") || m.group(3).equals("Q")) {  // v08y: SM v0.146 core filter passes on an E or Q row
                         ealt.put(rid, m.group(2));
                     }
                 }
@@ -669,6 +887,19 @@ public final class Prompt1RunCheck {
                     derived.put(pair, memberAlt);
                 }
             }
+            // v09i (SM v0.151, Step 4 point 6): the cell check closes Step 4 before Step 5; its final status is the cell's status
+            if (req.test(5) && !files.containsKey("ie_cell_check.tsv")) {
+                bad("stap 4 (6): ie_cell_check.tsv ontbreekt (celtoets SM v0.151)");
+            }
+            for (Map<String, String> r : stripped(files.get("ie_cell_check.tsv"))) {
+                Map<String, String> c = cells.get(get(r, "ie_ref") + "|" + get(r, "ftf_id") + "|" + get(r, "element_id"));
+                String where = get(r, "ie_ref") + " × " + get(r, "ftf_id") + " × " + get(r, "element_id");
+                if (c == null) {
+                    bad("stap 4 (6): celtoets noemt onbekende cel " + where);
+                } else if (!get(c, "status").equals(get(r, "status"))) {
+                    bad("stap 4 (6): " + where + ": celtoets " + get(r, "status") + " ≠ cel " + get(c, "status"));
+                }
+            }
             Set<String> mrows = new LinkedHashSet<>();
             tsv(files, "ie_membership.tsv", false).forEach(r -> mrows.add(get(r, "ie_ref") + "|" + get(r, "ftf_id")));
             if (!files.containsKey("ie_membership.tsv")) {
@@ -729,6 +960,7 @@ public final class Prompt1RunCheck {
                             .forEach(r -> judged.add(get(r, "ie_ref")));
                     cands.keySet().stream().filter(ie -> !ie.equals(primRows.get(0)) && !judged.contains(ie))
                             .forEach(ie -> bad("7.3: kandidaat " + ie + " zonder regel 7.3 (secondary of redundant) in a1_selection.tsv"));
+                    checkSecondaryFindings(files, primRows.get(0), cands, sel);
                 }
                 if (primRows.size() == 1 && elig.isEmpty() && req.test(4)) {
                     if (!partial.containsKey(primRows.get(0))) {
@@ -1020,8 +1252,13 @@ public final class Prompt1RunCheck {
                 try {
                     JsonNode doc = MAPPER.readTree(new String(file.content(), StandardCharsets.UTF_8).replace("﻿", ""));
                     JsonNode data = doc.path("structured_data");
-                    if (data.has("bio")) {
-                        dob = data.path("bio").path("date_of_birth").asText(null);
+                    // v08w: date_of_birth under bio, or directly under structured_data
+                    String born = data.path("bio").path("date_of_birth").asText("");
+                    if (born.isBlank()) {
+                        born = data.path("date_of_birth").asText("");
+                    }
+                    if (!born.isBlank()) {
+                        dob = born;
                     }
                     for (JsonNode section : data.path("sections")) {
                         section.path("questions").forEach(q -> qa.put(q.path("id").asText(), q));
@@ -1039,14 +1276,17 @@ public final class Prompt1RunCheck {
                     && q.path("answer").asText("").strip().toLowerCase(Locale.ROOT).startsWith("ja");
             boolean trig = isJa.test(qa.get("1.7")) || qa.entrySet().stream().anyMatch(e -> e.getKey().split("\\.")[0].equals("2")
                     && e.getKey().chars().filter(ch -> ch == '.').count() == 2 && isJa.test(e.getValue()));
+            // v08n: every date format of age_on; an unreadable date is a problem (the age then counts as 0, as in Jan's check)
+            int age;
+            try {
+                age = Prompt1TurnOutput.ageOn(dob == null ? "" : dob, out.path("current_run_date").asText());
+            } catch (RuntimeException e) {
+                bad("B1: geboortedatum '" + (dob == null ? "" : dob.strip().replaceAll("(\\b[A-Za-z]{3})\\.", "$1")) + "' niet leesbaar");
+                age = 0;
+            }
             List<String> want = new ArrayList<>();
             if (trig) {
-                if (dob == null) {
-                    bad("B1: geboortedatum ontbreekt in de persoonsgegevens");
-                } else {
-                    int age = Prompt1TurnOutput.ageOn(dob, out.path("current_run_date").asText());
-                    want.add(age <= 7 ? "ethos-scan-child" : age <= 17 ? "ethos-scan-hybride" : "ethos-scan-adult");
-                }
+                want.add(age <= 7 ? "ethos-scan-child" : age <= 17 ? "ethos-scan-hybride" : "ethos-scan-adult");
             }
             List<String> got = new ArrayList<>();
             out.path("b1").forEach(x -> got.add(x.path("qest_json").asText()));
@@ -1055,15 +1295,15 @@ public final class Prompt1RunCheck {
             }
         }
         if (req.test(13) && out != null) {
-            boolean ytrig;
-            try {
-                double a = Double.parseDouble(qa.get("5.8").path("answer").asText().strip().replace(',', '.'));
-                double b = Double.parseDouble(qa.get("5.9").path("answer").asText().strip().replace(',', '.'));
-                double c = Double.parseDouble(qa.get("5.10").path("answer").asText().strip().replace(',', '.'));
-                ytrig = a + b + c >= 6 || a >= 3;
-            } catch (RuntimeException e) {
-                ytrig = false;
-                warn("15.3: YSQ-scores 5.8–5.10 niet (volledig) numeriek in de intake; trigger = false aangenomen");
+            // v08m: the score is the one number in the answer ("score = 4" = 4)
+            List<Double> scores = new ArrayList<>();
+            for (String q : List.of("5.8", "5.9", "5.10")) {
+                JsonNode answer = qa.containsKey(q) ? qa.get(q).get("answer") : null;
+                scores.add(Prompt1TurnOutput.ysqScore(answer == null || answer.isNull() ? "" : answer.isTextual() ? answer.textValue() : answer.toString()));
+            }
+            boolean ytrig = Prompt1TurnOutput.ysqTrigger(scores.get(0), scores.get(1), scores.get(2));
+            if (scores.contains(null)) {
+                warn("15.3: YSQ-scores 5.8–5.10 niet (volledig) als één getal in de intake; trigger = false aangenomen");
             }
             boolean hasYsq = false;
             for (JsonNode x : out.path("b2").path("items")) {

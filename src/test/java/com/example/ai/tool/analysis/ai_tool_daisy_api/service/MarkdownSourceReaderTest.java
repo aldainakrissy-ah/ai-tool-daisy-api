@@ -44,7 +44,7 @@ class MarkdownSourceReaderTest {
 
         List<DoclingChunkReader.SourceDocument> documents = new MarkdownSourceReader().read(Path.of(dir));
         // the current release (v0.136); older versions are in the archive since 12 Nov
-        assertEquals(List.of("01 v4", "02 v04", "03 v05", "05 v6", "06 v12", "07 v9", "R3 v06", "R4 v5", "R5 v2"),
+        assertEquals(List.of("01 v4", "02 v04", "03 v05", "05 v6", "06 v12", "07 v9", "R3 v07", "R4 v6", "R5 v5"),
                 documents.stream().map(d -> d.documentCode() + " " + d.version()).toList());
 
         int longestKey = 0;
@@ -76,6 +76,7 @@ class MarkdownSourceReaderTest {
                     assertFalse(opening.contains("KEY:"), "R3:22.27.4 holds only the opening of .4");
                 }
                 case "R4 v5" -> assertTrue(keys.contains("R4:Lookup — 19 own IE entries"));
+                case "R4 v6" -> assertTrue(keys.containsAll(List.of("R4:Lookup — 20 own IE entries", "R4:22.21:01")));
                 case "R5 v1" -> assertTrue(keys.containsAll(List.of("R5:PREAMBLE", "R5:Use",
                         "R5:How to read the element rows (KEY: R5:ELEM)", "R5:How to read the A2 rows (KEY: R5:A2)")));
                 case "02 v04" -> {

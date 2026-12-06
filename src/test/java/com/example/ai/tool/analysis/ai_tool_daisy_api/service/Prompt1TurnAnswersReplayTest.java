@@ -37,18 +37,23 @@ class Prompt1TurnAnswersReplayTest {
             files.put(server, jan(replay, server));
         }
 
-        for (String turn : List.of("A1", "A2", "A3")) {
-            apply(files, Prompt1TurnAnswers.ingest(config, turn, answer(replay, turn), files), turn);
-            if (turn.equals("A2")) {
-                Map<String, String> elem = new HashMap<>();
-                for (KeyText key : Prompt1SourcePackageService.readKeys(documents,
-                        config.ies().stream().map(ie -> "R5:ELEM:" + ie).toList())) {
-                    elem.put(key.key().substring("R5:ELEM:".length()), key.text());
-                }
+        Map<String, String> elem = new HashMap<>();
+        for (KeyText key : Prompt1SourcePackageService.readKeys(documents, config.ies().stream().map(ie -> "R5:ELEM:" + ie).toList())) {
+            elem.put(key.key().substring("R5:ELEM:".length()), key.text());
+        }
+        for (String turn : List.of("A1", "A2", "A2v", "A3")) {
+            if (turn.equals("A2v")) {  // v09i: the cell check on the decisive cells, then the membership again
+                List<Prompt1CellCheck.Cell> cells = Prompt1CellCheck.targets(config.ies(), files, elem);
+                String a2v = cells.isEmpty() ? Prompt1CellCheck.backendAnswer(config) : answer(replay, "A2v");
+                apply(files, Prompt1CellCheck.ingest(config, a2v, files, cells), turn);
+            } else {
+                apply(files, Prompt1TurnAnswers.ingest(config, turn, answer(replay, turn), files), turn);
+            }
+            if (turn.equals("A2") || turn.equals("A2v")) {
                 Prompt1TurnRules.Membership membership = Prompt1TurnRules.deriveIeCandidates(config.ies(), elem,
                         files.get("ie_core_filter.tsv"), files.get("ie_ftf_cells.tsv"), files.get("cts_admission.tsv"),
                         files.get("priority.tsv"));
-                assertTrue(membership.complete(), "membership complete after A2");
+                assertTrue(membership.complete(), "membership complete after " + turn);
                 files.put("ie_membership.tsv", membership.membershipTsv());
                 files.put("a1_ie_candidates.tsv", membership.candidatesTsv());
             }

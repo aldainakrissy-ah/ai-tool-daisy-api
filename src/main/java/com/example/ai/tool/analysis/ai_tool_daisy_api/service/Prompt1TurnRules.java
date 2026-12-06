@@ -46,7 +46,7 @@ public final class Prompt1TurnRules {
 
     /**
      * SM Step 4 point 5: membership follows from the recorded cells. An IE is a member for an
-     * admitted FTF when, for one alternative its passing elements belong to, every required row
+     * admitted FTF when, for one alternative its passing elements (E rows, or Q rows since v08y) belong to, every required row
      * (E, Q, C) of R5:ELEM has status S. A candidate is primary-eligible when it represents a
      * dominant FTF.
      *
@@ -106,7 +106,8 @@ public final class Prompt1TurnRules {
                 if ("required".equals(m.group(5))) {
                     required.computeIfAbsent(m.group(2), alt -> new ArrayList<>()).add(rowId);
                 }
-                if ("E".equals(m.group(3))) {
+                // v08y (SM v0.146): the core filter passes on an E row or on a concrete instance of a Q row
+                if ("E".equals(m.group(3)) || "Q".equals(m.group(3))) {
                     elementAlternative.put(rowId, m.group(2));
                 }
             }

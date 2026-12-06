@@ -19,7 +19,7 @@ import java.util.*;
 @RequiredArgsConstructor
 public class Prompt1TurnPreviewService {
 
-    private static final List<String> TURNS = List.of("A1", "A2", "A3", "B", "C", "D");
+    private static final List<String> TURNS = List.of("A1", "A2", "A2v", "A3", "B", "C", "D");
 
     private final Prompt1SourcePackageService sourcePackageService;
     private final Prompt1ReleaseService releaseService;

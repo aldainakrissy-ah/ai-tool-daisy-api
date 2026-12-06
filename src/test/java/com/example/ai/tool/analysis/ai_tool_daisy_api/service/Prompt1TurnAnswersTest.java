@@ -116,15 +116,24 @@ class Prompt1TurnAnswersTest {
     }
 
     @Test
-    void contextOfADominantDirectionNeedsALinkOrASharedObservation() {
-        Map<String, String> blocks = new java.util.HashMap<>();
-        blocks.put("meanings.tsv", "meaning_id\tobservation_id\nM001\tOBS_001\nM002\tOBS_001\nM003\tOBS_002\nM004\tOBS_003\nM005\tOBS_004\n");
-        blocks.put("directions.tsv", "direction_id\tmember_ids\tcontext_ids\nFD_001\tM001\tM002,M003,M004\nFD_002\tM005\tM003\n");
-        blocks.put("priority.tsv", "direction_id\tpriority_status\tcontext_meaning_ids\nFD_001\tdominant\tM005\nFD_002\tsecondary\t—\n");
-        blocks.put("links.tsv", "link_id\tfrom_meaning_id\tto_meaning_id\nL001\tM003\tM001\n");
-        // M002 shares the member's observation, M003 has a link to the member; M004 and M005 have neither.
-        // FD_002 is not dominant, so its context is not checked.
-        assertEquals(List.of("FD_001: M004", "FD_001: M005"), Prompt1TurnAnswers.unconnectedDominantContext(blocks));
+    void anAnswerThatReportsExecutionIncompleteIsRefused() {
+        String answer = "```meanings.tsv\nheader\n```\nEXECUTION_INCOMPLETE / unfinished_requested_execution ref OBS_031";
+        RefusedException e = assertThrows(RefusedException.class, () -> Prompt1TurnAnswers.ingest(config, "A1", answer, Map.of()));
+        assertTrue(e.getMessage().startsWith("the answer reports EXECUTION_INCOMPLETE: EXECUTION_INCOMPLETE / unfinished"), e.getMessage());
+        assertTrue(e.getMessage().contains("turn A1 are not finished"), e.getMessage());
+        assertThrows(RefusedException.class, () -> Prompt1TurnAnswers.ingestC(config, "22.27",
+                c(CANON, CELLS, DIRECT) + "EXECUTION_INCOMPLETE", Map.of(), List.of("onbeloond gevoel"), "Dopamine"));
+    }
+
+    @Test
+    void aRepairRowReplacesABrokenRowWithTheSameKey() {
+        // v08a: the refused row has too few columns; the repaired row replaces it instead of being added beside it
+        String answer = "```links.tsv\nlink_id\tfrom_meaning_id\tto_meaning_id\trelation_type\nL001\tM001\nL002\tM002\tM003\tcarries\n```";
+        String patch = "```links.tsv\nlink_id\tfrom_meaning_id\tto_meaning_id\trelation_type\nL001\tM001\tM002\tsteers\n```";
+        Prompt1TurnAnswers.Merged merged = Prompt1TurnAnswers.mergePatch(answer, patch);
+        assertEquals("link_id\tfrom_meaning_id\tto_meaning_id\trelation_type\nL001\tM001\tM002\tsteers\nL002\tM002\tM003\tcarries\n",
+                Prompt1TurnAnswers.blocks(merged.answer()).get("links.tsv"));
+        assertEquals(List.of("links.tsv: 1 gewijzigd, 0 toegevoegd, 0 verwijderd"), merged.notes());
     }
 
     @Test
@@ -142,21 +151,28 @@ class Prompt1TurnAnswersTest {
 
     @Test
     void otherTurnsCheckBlocksHeadersAndColumns() {
-        Map<String, String> files = Map.of("priority.tsv", config.headers().get("priority.tsv") + "\n");
-        assertRefused("answer lacks block(s): a1_selection.tsv",
+        Map<String, String> files = Map.of("priority.tsv", config.headers().get("priority.tsv") + "\n",
+                "a1_ie_candidates.tsv", "ie_ref\trepresented_ftf_ids\trepresented_dominant_ftf_ids\tprimary_eligible\n22.7\tFTF_001\tFTF_001\tyes\n",
+                "ie_membership.tsv", "ie_ref\tftf_id\talt_id\tdominant\tmembership_basis\n22.7\tFTF_001\tA1\tyes\tb\n",
+                "priority_grounds.tsv", config.headers().get("priority_grounds.tsv") + "\n");
+        String object = "\n```a1_object.tsv\n" + config.headers().get("a1_object.tsv") + "\n```";
+        assertRefused("answer lacks block(s): a1_selection.tsv, a1_object.tsv",
                 () -> Prompt1TurnAnswers.ingest(config, "A3", "no blocks", files));
         assertRefused("a1_selection.tsv: header differs from doc 18",
-                () -> Prompt1TurnAnswers.ingest(config, "A3", "```a1_selection.tsv\nstep\tie\n```", files));
+                () -> Prompt1TurnAnswers.ingest(config, "A3", "```a1_selection.tsv\nstep\tie\n```" + object, files));
         assertRefused("a1_selection.tsv: 3 columns instead of 4",
                 () -> Prompt1TurnAnswers.ingest(config, "A3",
-                        "```a1_selection.tsv\nstep\tie_ref\tfinding\tbasis\n7.2D\t22.7\tprimary\n```", files));
+                        "```a1_selection.tsv\nstep\tie_ref\tfinding\tbasis\n7.2D\t22.7\tprimary\n```" + object, files));
 
         assertRefused("Write the row 7.2D | <ie_ref> | primary",
-                () -> Prompt1TurnAnswers.ingest(config, "A3", "```a1_selection.tsv\nstep\tie_ref\tfinding\tbasis\n```", files));
+                () -> Prompt1TurnAnswers.ingest(config, "A3", "```a1_selection.tsv\nstep\tie_ref\tfinding\tbasis\n```" + object, files));
         Prompt1TurnAnswers.Ingested ok = Prompt1TurnAnswers.ingest(config, "A3",
-                "```a1_selection.tsv\nstep\tie_ref\tfinding\tbasis\n7.2D\t22.7\tprimary\tdominant\n```", files);
+                "```a1_selection.tsv\nstep\tie_ref\tfinding\tbasis\n7.2D\t22.7\tprimary\tdominant\n```" + object, files);
         assertEquals("5", ok.closeSteps());
-        assertEquals("step\tie_ref\tfinding\tbasis\n7.2D\t22.7\tprimary\tdominant\n", ok.files().get(0).content());
+        // the backend adds the 7.2A row before 7.2D (v09r) and writes no 7.3 row (no other candidate)
+        assertEquals("step\tie_ref\tfinding\tbasis\n7.2A\t22.7\tobject_coverage\tobject-dekking kern-FTF: FTF_001\n"
+                + "7.2D\t22.7\tprimary\tdominant\n", ok.files().get(0).content());
+        assertEquals(List.of("7.2A/E door de backend: 22.7 blijft primair", "7.3 door de backend: geen andere kandidaten"), ok.notes());
     }
 
     @Test
@@ -223,15 +239,15 @@ class Prompt1TurnAnswersTest {
     }
 
     @Test
-    void stepTwoNeedsOneDominantDirectionButNotAllDominant() {
-        String admission = config.headers().get("cts_admission.tsv") + "\nFD_001\tadmitted\tx\tx\tx\t—\t—\nFD_002\tadmitted\tx\tx\tx\t—\t—\n";
+    void stepTwoNeedsOneDominantDirectionAndAllowsAllDominant() {
         String noDominant = config.headers().get("priority.tsv") + "\nFD_001\tnon_dominant\t—\t—\t—\t—\t—\tb\nFD_002\tnon_dominant\t—\t—\t—\t—\t—\tb\n";
         String allDominant = noDominant.replace("non_dominant", "dominant");
         String one = noDominant.replaceFirst("non_dominant", "dominant");
 
-        assertRefused("no dominant direction", () -> Prompt1TurnAnswers.checkDominance(admission, noDominant));
-        assertRefused("all 2 admitted directions are dominant", () -> Prompt1TurnAnswers.checkDominance(admission, allDominant));
-        assertDoesNotThrow(() -> Prompt1TurnAnswers.checkDominance(admission, one));
+        assertRefused("no dominant direction", () -> Prompt1TurnAnswers.checkDominance(noDominant));
+        // SM v0.150 (v09h): all equal after step 3 → all dominant, a valid outcome of the backend's comparison
+        assertDoesNotThrow(() -> Prompt1TurnAnswers.checkDominance(allDominant));
+        assertDoesNotThrow(() -> Prompt1TurnAnswers.checkDominance(one));
     }
 
     private static void assertRefused(String expected, org.junit.jupiter.api.function.Executable call) {

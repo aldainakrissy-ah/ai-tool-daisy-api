@@ -29,7 +29,11 @@ import java.util.*;
 public class Prompt1SourcePackageService {
 
     private static final Set<String> HEADING_BASED_CODES = Set.of("01", "02", "03");
-    static final String R4_LOOKUP_KEY = "R4:Lookup — 19 own IE entries";
+    /**
+     * The R4 lookup section starts with this key ("R4:Lookup — 20 own IE entries" in R4 v6); its count follows the
+     * document, so it is found by this prefix instead of a fixed key (Jan hard-codes it per R4 version).
+     */
+    static final String R4_LOOKUP_PREFIX = "R4:Lookup — ";
 
     private final KnowledgeDocumentRepository documentRepository;
     private final KnowledgeSectionRepository sectionRepository;
@@ -85,15 +89,29 @@ public class Prompt1SourcePackageService {
     /**
      * The R4 lookup table (Step 4): its heading and the table, without a KEY line (Jan's backend reads it
      * as a section, not by key). Jan's index flattens the table into "column = value" text; we send the
-     * original markdown table.
+     * original markdown table. Not found when R4 has no section whose key starts with {@link #R4_LOOKUP_PREFIX}.
      */
     public static KeyText r4Lookup(Map<String, DocumentSections> documents) {
-        KeyText key = readKeys(documents, List.of(R4_LOOKUP_KEY)).get(0);
+        String lookupKey = r4LookupKey(documents);
+        KeyText key = readKeys(documents, List.of(lookupKey)).get(0);
         if (!key.found()) {
             return key;
         }
-        String heading = R4_LOOKUP_KEY.substring("R4:".length());
+        String heading = lookupKey.substring("R4:".length());
         return new KeyText(key.key(), (heading + "\n\n" + key.content()).strip(), key.content(), key.fileName(), key.version());
+    }
+
+    /** The key of the R4 lookup section in the selected R4 version (the first one in source order), or the bare prefix. */
+    static String r4LookupKey(Map<String, DocumentSections> documents) {
+        DocumentSections r4 = documents.get("R4");
+        String fallback = R4_LOOKUP_PREFIX.strip();
+        if (r4 == null) {
+            return fallback;
+        }
+        return r4.sections().stream()
+                .map(section -> section.key())
+                .filter(key -> key != null && key.startsWith(R4_LOOKUP_PREFIX))
+                .findFirst().orElse(fallback);
     }
 
     /** Reads source keys from a document selection (see {@link #documents}), in order. */

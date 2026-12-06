@@ -14,9 +14,9 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * Replays Jan's run pg_run34 (gpt-6.1-terra, SM v0.139) through our fixed rules: given his
+ * Replays one of Jan's runs (e.g. pg_run45 of KLAAS_TEST_01, SM v0.156) through our fixed rules: given his
  * closed working files and our knowledge sections, each rule must give exactly his server's file.
- * Needs KNOWLEDGE_MARKDOWN_DIR (reference documents), PROMPT1_REPLAY_DIR (pg_run34) and
+ * Needs KNOWLEDGE_MARKDOWN_DIR (reference documents), PROMPT1_REPLAY_DIR (the run) and
  * PROMPT1_INTAKE_DIR (the Klaas files); skipped otherwise. Client data is never printed.
  */
 class Prompt1TurnRulesReplayTest {
@@ -38,15 +38,14 @@ class Prompt1TurnRulesReplayTest {
 
     @Test
     void step0InventoryEqualsJansServerFiles() throws Exception {
-        List<IntakeFile> files = List.of(intakeFile("Klaas_persoonlijke_gegevens zonder hulpvraag.json"),
-                intakeFile("Klaas_intake_vragenlijst.json"));
+        List<IntakeFile> files = Prompt1TestFiles.intakeFiles(intake);
 
         Prompt1TurnInventory.Inventory inventory = Prompt1TurnInventory.build(files);
 
         assertSame("manifest.tsv", jan("manifest.tsv"), inventory.manifest());
         assertSame("observations.tsv", jan("observations.tsv"), inventory.observations());
         assertSame("observation_audit.tsv", jan("observation_audit.tsv"), inventory.audit());
-        assertEquals(101, inventory.observationCount());
+        assertEquals(Prompt1Tsv.rows(jan("observations.tsv")).size(), inventory.observationCount());
     }
 
     @Test
@@ -69,7 +68,8 @@ class Prompt1TurnRulesReplayTest {
     @Test
     void step7TitlesAndSignalsEqualJansFiles() throws Exception {
         Prompt1TurnRules.Selection selection = Prompt1TurnRules.selection(jan("a1_selection.tsv"));
-        assertEquals("22.7", selection.primary());
+        assertEquals(new com.fasterxml.jackson.databind.ObjectMapper().readTree(jan("output_controle.json")).path("a1").path("primary_ie").path("ie_ref").asText(),
+                selection.primary(), "the primary IE of Jan's run");
 
         List<String> keys = new ArrayList<>();
         keys.add("R4:INDEX:" + selection.primary());
@@ -195,10 +195,6 @@ class Prompt1TurnRulesReplayTest {
 
     private static String jan(String file) throws Exception {
         return Files.readString(replay.resolve(file));
-    }
-
-    private static IntakeFile intakeFile(String name) throws Exception {
-        return new IntakeFile(name, Files.readAllBytes(intake.resolve(name)));
     }
 
 }

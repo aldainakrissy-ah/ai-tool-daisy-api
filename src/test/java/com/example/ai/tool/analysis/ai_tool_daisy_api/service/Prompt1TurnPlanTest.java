@@ -38,8 +38,8 @@ class Prompt1TurnPlanTest {
     @Test
     void presetsPutTheStrongModelAndEffortWhereTheJudgementIs() {
         Prompt1TurnRunService.Plan economy = service.plan("economy");
-        assertEquals(Map.of("A1", "gpt-6.1-terra", "A2", "gpt-6.1-terra", "A3", "gpt-6.1-terra", "B", "gpt-6-luna",
-                "C", "gpt-6-luna", "D", "gpt-6-luna"), economy.models());
+        assertEquals(Map.of("A1", "gpt-6.1-terra", "A2", "gpt-6.1-terra", "A2v", "gpt-6.1-terra", "A3", "gpt-6.1-terra",
+                "B", "gpt-6-luna", "C", "gpt-6-luna", "D", "gpt-6-luna"), economy.models(), "A2v follows A2");
         assertEquals("medium", economy.efforts().get("A3"));
         assertEquals("low", economy.efforts().get("D"));
 

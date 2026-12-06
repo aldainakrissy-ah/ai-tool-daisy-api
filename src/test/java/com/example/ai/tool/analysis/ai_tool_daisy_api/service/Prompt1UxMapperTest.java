@@ -13,7 +13,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Jan's pg_run34 output in the result format the apps read today: the same codes as the production JSON (IEs, A3,
+ * The output of Jan's replay run (PROMPT1_REPLAY_DIR) in the result format the apps read today: the same codes as the production JSON (IEs, A3,
  * B1–B3) plus the B3 tier from the control JSON, and the result parses back as the app's {@code Prompt1Result}.
  * Compares codes only; skipped without Jan's files (PROMPT1_REPLAY_DIR).
  */
@@ -22,7 +22,7 @@ class Prompt1UxMapperTest {
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     @Test
-    void pgRun34HasTheSameCodesAsTheProductionJson() throws Exception {
+    void jansRunHasTheSameCodesAsTheProductionJson() throws Exception {
         Path replay = Prompt1TestFiles.dir("PROMPT1_REPLAY_DIR");
         JsonNode control = MAPPER.readTree(Files.readString(replay.resolve("output_controle.json")));
         JsonNode production = MAPPER.readTree(Files.readString(replay.resolve("output.json")));
@@ -35,7 +35,7 @@ class Prompt1UxMapperTest {
         assertEquals("Professional", result.getProfessionalName());
 
         Prompt1Result.A1 a1 = result.getA1();
-        assertEquals("22.7", a1.getPrimaryIeRef());
+        assertEquals(control.path("a1").path("primary_ie").path("ie_ref").asText(), a1.getPrimaryIeRef());
         assertEquals(production.path("A1").path("primary_ie").asText(), a1.getPrimaryIeRef() + " " + a1.getPrimaryIeTitle());
         List<String> secondary = new ArrayList<>();
         a1.getSecondaryIe().forEach(ie -> secondary.add(ie.getIeRef() + " " + ie.getIeTitle()));

@@ -87,6 +87,49 @@ public final class Prompt1TurnInventory {
                 && NULL_VALUES.contains(observation.getOrDefault("source_value", "").strip());
     }
 
+    /**
+     * The full source text of one observation (Jan's {@code obs_text_of}): question and answer of a question
+     * ({"question": …, "answer": …}), joined by a space and skipping an empty one; otherwise the value itself.
+     */
+    static String fullText(Map<String, String> observation) {
+        String value = observation.getOrDefault("source_value", "");
+        JsonNode node;
+        try {
+            node = MAPPER.readTree(value);
+        } catch (Exception e) {
+            return value;
+        }
+        if (node == null || !node.isObject()) {
+            return value;
+        }
+        List<String> parts = new ArrayList<>();
+        for (String key : List.of("question", "answer")) {
+            JsonNode part = node.get(key);
+            if (part != null && truthy(part)) {
+                parts.add(part.isTextual() ? part.textValue()
+                        : part.isBoolean() ? (part.booleanValue() ? "True" : "False") : part.toString());
+            }
+        }
+        return String.join(" ", parts);
+    }
+
+    /** Python truthiness of a JSON value: null, false, 0, "" and empty containers are false. */
+    private static boolean truthy(JsonNode node) {
+        if (node.isNull() || node.isMissingNode()) {
+            return false;
+        }
+        if (node.isBoolean()) {
+            return node.booleanValue();
+        }
+        if (node.isNumber()) {
+            return node.doubleValue() != 0;
+        }
+        if (node.isTextual()) {
+            return !node.textValue().isEmpty();
+        }
+        return node.size() > 0;
+    }
+
     /** Only from explicit structure: the document_type field. */
     static String sourceType(JsonNode doc) {
         String kind = doc.path("document_type").isMissingNode() ? "" : text(doc.get("document_type")).toLowerCase(Locale.ROOT);

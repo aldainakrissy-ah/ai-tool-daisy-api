@@ -53,15 +53,37 @@ public class Prompt1TurnRunService {
     }
 
     private static final Pattern FENCE_NAME = Pattern.compile("```\\s*([\\w.]+)");
+    private static final Pattern FAILURE_BLOCK = Pattern.compile("```execution_failure\\.json\\n.*?\\n```\\s*", Pattern.DOTALL);
+    private static final Pattern BLOCK = Pattern.compile("```\\s*([\\w.]+)\\s*\\n(.*?)```", Pattern.DOTALL);
+
+    /**
+     * v09d/v09k (Jan's {@code drop_failure}): once the model has finished, an execution_failure.json block of an
+     * earlier answer goes, and so does every block that holds EXECUTION_INCOMPLETE and every marker line outside a block.
+     */
+    static String dropFailure(String answer) {
+        String text = FAILURE_BLOCK.matcher(answer).replaceAll("");
+        List<String[]> blocks = new ArrayList<>();
+        Matcher m = BLOCK.matcher(text);
+        while (m.find()) {
+            blocks.add(new String[]{m.group(1), m.group(2)});
+        }
+        List<String[]> keep = blocks.stream().filter(b -> !b[1].contains("EXECUTION_INCOMPLETE")).toList();
+        if (keep.size() < blocks.size() || text.contains("EXECUTION_INCOMPLETE")) {
+            List<String> out = new ArrayList<>();
+            keep.forEach(b -> out.add("```" + b[0] + "\n" + Prompt1Tsv.rstrip(b[1], "\n") + "\n```"));
+            return String.join("\n\n", out);
+        }
+        return text;
+    }
 
     private final Prompt1OpenAiCaller openAiCaller;
     private final Prompt1SourcePackageService sourcePackageService;
     private final Prompt1RunFiles runFiles;
 
-    @Value("${experiment.prompt1.turns.effort:A1=high,A2=high,rest=medium}")
+    @Value("${experiment.prompt1.turns.effort:A1=high,A2=medium,rest=medium}")
     private String effort;
 
-    @Value("${experiment.prompt1.turns.c-concurrency:5}")
+    @Value("${experiment.prompt1.turns.c-concurrency:12}")
     private int cConcurrency;
 
     @Value("${experiment.prompt1.turns.max-tries:3}")
@@ -227,9 +249,13 @@ public class Prompt1TurnRunService {
         }
 
         /** The run check (Jan's validate_run.py) after these turns, up to this step (Jan's CHECK). */
-        private static final Map<String, Integer> CHECK = Map.of("A1", 3, "A2", 4, "A3", 5, "B", 8, "D", 14);
+        private static final Map<String, Integer> CHECK = Map.of("A1", 3, "A2", 4, "A2v", 4, "A3", 5, "B", 8, "D", 14);
         /** The check of the turn before; its problems are not this turn's to correct (Jan's PREV). */
-        private static final Map<String, Integer> PREV = Map.of("A2", 3, "A3", 4, "B", 5, "D", 10);
+        private static final Map<String, Integer> PREV = Map.of("A2", 3, "A2v", 4, "A3", 4, "B", 5, "D", 10);
+        /** v08o: continuations after EXECUTION_INCOMPLETE per turn, before a correction (Jan's MAX_CONT). */
+        private static final int MAX_CONTINUATIONS = 3;
+        private static final Pattern INCOMPLETE_LINE = Pattern.compile("EXECUTION_INCOMPLETE[^\\n]*");
+        private static final Pattern INCOMPLETE_REF = Pattern.compile("OBS_\\d+|\\bM\\d{3}\\w*");
 
         /** The run check up to a step (null = the whole run), with source keys read without logging. */
         private Prompt1RunCheck.Result runCheck(Integer stop) {
@@ -318,24 +344,21 @@ public class Prompt1TurnRunService {
 
             turn("A2", () -> Prompt1TurnMessages.a2(config, runId, files(), sources, doc18Part("A2")), answer -> {
                 Ingested ingested = Prompt1TurnAnswers.ingest(config, "A2", answer, files());
-                Map<String, String> after = files();
-                ingested.files().forEach(write -> after.put(write.name(), write.content()));
-                Map<String, String> elem = new HashMap<>();
-                // the server rule reads R5:ELEM itself (already logged with the A2 message)
-                for (KeyText key : Prompt1SourcePackageService.readKeys(documents, config.ies().stream().map(ie -> "R5:ELEM:" + ie).toList())) {
-                    elem.put(key.key().substring("R5:ELEM:".length()), key.found() ? key.text() : "");
-                }
-                Prompt1TurnRules.Membership membership = Prompt1TurnRules.deriveIeCandidates(config.ies(), elem,
-                        after.get("ie_core_filter.tsv"), after.get("ie_ftf_cells.tsv"), after.get("cts_admission.tsv"),
-                        after.get("priority.tsv"));
-                if (!membership.complete()) {
-                    throw Prompt1TurnAnswers.membershipMissing(membership.missing());
-                }
-                List<FileWrite> writes = new ArrayList<>(ingested.files());
-                writes.add(new FileWrite("ie_membership.tsv", membership.membershipTsv(), false));
-                writes.add(new FileWrite("a1_ie_candidates.tsv", membership.candidatesTsv(), false));
-                return new Ingested(writes, ingested.closeSteps(), ingested.notes());
+                return withMembership(ingested, missing -> Prompt1TurnAnswers.membershipMissing(missing));
             });
+
+            // v09i (SM v0.151): turn A2v, the cell check of the decisive cells; none → the backend answers, no model call
+            List<Prompt1CellCheck.Cell> cells = Prompt1CellCheck.targets(config.ies(), files(), elemTexts());
+            Function<String, Ingested> a2v = answer -> withMembership(Prompt1CellCheck.ingest(config, answer, files(), cells),
+                    missing -> new RefusedException("derive_ie_candidates reports missing cells after the cell check: "
+                            + String.join(", ", missing.subList(0, Math.min(60, missing.size())))));
+            if (cells.isEmpty()) {
+                phase("A2v");
+                result.getNotes().add("A2v: geen beslissende cellen; geen modelaanroep nodig");
+                ingestWithCorrections("A2v", "", new Answer(Prompt1CellCheck.backendAnswer(config), null, null), a2v);
+            } else {
+                turn("A2v", () -> Prompt1TurnMessages.a2v(config, runId, files(), cells, elemTexts(), sources, doc18Part("A2v")), a2v);
+            }
 
             turn("A3", () -> Prompt1TurnMessages.a3(config, runId, files(), sources, doc18Part("A3")),
                     answer -> Prompt1TurnAnswers.ingest(config, "A3", answer, files()));
@@ -535,11 +558,18 @@ public class Prompt1TurnRunService {
             String text = first.text();
             String responseId = first.responseId();
             boolean repaired = false;
+            int continuations = 0;  // v08o: continuations after EXECUTION_INCOMPLETE in this turn
             Prompt1RunCheck.Result before = baseline(turn);
             for (int attempt = 1; attempt <= maxTries; attempt++) {
                 Answer completed = complete(turn, text, responseId, attempt);
                 text = completed.text();
                 responseId = completed.responseId();
+                while (text.contains("EXECUTION_INCOMPLETE") && continuations < MAX_CONTINUATIONS && responseId != null) {
+                    continuations++;
+                    Answer proceeded = proceed(turn, text, responseId, continuations);
+                    text = proceeded.text();
+                    responseId = proceeded.responseId();
+                }
                 try {
                     Ingested ingested = ingest.apply(text);
                     for (FileWrite write : ingested.files()) {
@@ -599,6 +629,12 @@ public class Prompt1TurnRunService {
                     } else {
                         Map<String, String> merged = new LinkedHashMap<>(previous);
                         merged.putAll(corrected);
+                        if (!corrected.containsKey("execution_failure.json")) {  // v09d: a stale failure block is not carried over
+                            merged.remove("execution_failure.json");
+                        }
+                        // v09k: nor a left-out block that holds the EXECUTION_INCOMPLETE marker
+                        merged.entrySet().removeIf(block -> !corrected.containsKey(block.getKey())
+                                && block.getValue().contains("EXECUTION_INCOMPLETE"));
                         List<String> blocks = new ArrayList<>();
                         merged.forEach((name, body) -> blocks.add("```" + name + "\n" + Prompt1Tsv.rstrip(body, "\n") + "\n```"));
                         text = String.join("\n\n", blocks);
@@ -630,6 +666,40 @@ public class Prompt1TurnRunService {
             }
             result.getNotes().add(turn + ": repair applied: " + String.join("; ", merged.notes()));
             return merged.answer();
+        }
+
+        /**
+         * v08o (Jan's {@code proceed}): an answer that reports EXECUTION_INCOMPLETE is continued in the same
+         * conversation: the model assesses the rest from the first unassessed item and finishes the later steps, and
+         * returns only the rows it adds or changes, which are merged into the answer ({@link Prompt1TurnAnswers#mergePatch}).
+         * When it has finished, the stale failure blocks go (v09d/v09k); otherwise the marker is kept, so the next
+         * continuation (or the correction) knows where to go on.
+         */
+        private Answer proceed(String turn, String text, String responseId, int k) {
+            Matcher m = INCOMPLETE_LINE.matcher(text);
+            String marker = m.find() ? m.group() : null;
+            Matcher r = marker == null ? null : INCOMPLETE_REF.matcher(marker);
+            String ref = r != null && r.find() ? r.group() : config.text("incompleteRef");
+            log.info("Prompt 1 turn run {}: {} reports EXECUTION_INCOMPLETE; asking to continue ({})", runId, turn, k);
+            result.getNotes().add(turn + ": EXECUTION_INCOMPLETE bij " + ref + "; vervolg " + k + " gevraagd");
+            runFiles.writeAnswer(runId, "antwoord_" + turn + "_onvolledig" + k + ".txt", text);
+            Answer more = ask.ask(turn, turn + " proceed " + k, instructionsFor(turn),
+                    config.text("incomplete", Map.of("turn", turn, "ref", ref)), responseId);
+            result.getCalls().add(more.usage());
+            Answer patch = complete(turn, more.text(), more.responseId(), k);
+            runFiles.writeAnswer(runId, "antwoord_" + turn + "_vervolg" + k + ".txt", patch.text());
+            Prompt1TurnAnswers.Merged merged = Prompt1TurnAnswers.mergePatch(text, patch.text());
+            result.getNotes().add(turn + ": vervolg " + k + " verwerkt: " + (merged.notes().isEmpty() ? "geen regels" : String.join("; ", merged.notes())));
+            Matcher still = INCOMPLETE_LINE.matcher(patch.text());
+            boolean unfinished = still.find();
+            String next = merged.answer();
+            if (!unfinished && !merged.notes().isEmpty()) {
+                next = dropFailure(next);
+            }
+            if (unfinished || merged.notes().isEmpty()) {
+                next += "\n\n" + (unfinished ? still.group() : marker != null ? marker : "EXECUTION_INCOMPLETE");
+            }
+            return new Answer(next, patch.responseId(), null);
         }
 
         /** An answer that stops inside a block (odd number of fences) is continued in the same conversation, at most twice. */
@@ -666,6 +736,36 @@ public class Prompt1TurnRunService {
             return runFiles.workingFiles(runId);
         }
 
+        /** IE → its R5:ELEM text; the server rules read it themselves (already logged with the A2 message). */
+        private Map<String, String> elemTexts() {
+            Map<String, String> elem = new HashMap<>();
+            for (KeyText key : Prompt1SourcePackageService.readKeys(documents, config.ies().stream().map(ie -> "R5:ELEM:" + ie).toList())) {
+                elem.put(key.key().substring("R5:ELEM:".length()), key.found() ? key.text() : "");
+            }
+            return elem;
+        }
+
+        /**
+         * The answer's files plus the server files of Step 4 point 5 (derive_ie_candidates on the files as they will
+         * be after this answer): after A2 and again after the cell check A2v. Missing cells refuse the answer.
+         */
+        private Ingested withMembership(Ingested ingested, Function<List<String>, RefusedException> missing) {
+            Map<String, String> after = files();
+            ingested.files().forEach(write -> after.put(write.name(), write.content()));
+            Prompt1TurnRules.Membership membership = Prompt1TurnRules.deriveIeCandidates(config.ies(), elemTexts(),
+                    after.get("ie_core_filter.tsv"), after.get("ie_ftf_cells.tsv"), after.get("cts_admission.tsv"),
+                    after.get("priority.tsv"));
+            if (!membership.complete()) {
+                throw missing.apply(membership.missing());
+            }
+            List<FileWrite> writes = new ArrayList<>(ingested.files());
+            writes.add(new FileWrite("ie_membership.tsv", membership.membershipTsv(), false));
+            writes.add(new FileWrite("a1_ie_candidates.tsv", membership.candidatesTsv(), false));
+            List<String> notes = new ArrayList<>(ingested.notes());
+            notes.add("derive_ie_candidates: " + membership.candidates().size() + " candidate IEs");
+            return new Ingested(writes, ingested.closeSteps(), notes);
+        }
+
         private List<String> doc18Part(String turn) {
             return Prompt1TurnSystemMessage.doc18Part(doc18, turn, config);
         }
@@ -688,9 +788,12 @@ public class Prompt1TurnRunService {
         return plan;
     }
 
-    /** A value per turn (A1, A2, A3, B, C, D): one value for all, or "A1=x,A2=y,rest=z". */
+    /**
+     * A value per turn (A1, A2, A2v, A3, B, C, D): one value for all, or "A1=x,A2=y,rest=z". A2v takes the value of A2
+     * unless it is named itself (Jan's v09j: the cell check follows A2).
+     */
     static Map<String, String> turnPlan(String spec, String what) {
-        List<String> turns = List.of("A1", "A2", "A3", "B", "C", "D");
+        List<String> turns = List.of("A1", "A2", "A2v", "A3", "B", "C", "D");
         String value = spec == null ? "" : spec.strip();
         Map<String, String> plan = new LinkedHashMap<>();
         if (!value.contains("=")) {
@@ -705,7 +808,7 @@ public class Prompt1TurnRunService {
             String entry = kv.length > 1 ? kv[1].strip() : "";
             if (entry.isEmpty() || (!turns.contains(key) && !key.equals("rest"))) {
                 throw new IllegalArgumentException("Turn " + what + " '" + part.strip() + "' not understood; use e.g. "
-                        + "A1=x,A2=y,rest=z (turns A1, A2, A3, B, C, D, rest)");
+                        + "A1=x,A2=y,rest=z (turns A1, A2, A2v, A3, B, C, D, rest)");
             }
             if (key.equals("rest")) {
                 rest = entry;
@@ -715,6 +818,9 @@ public class Prompt1TurnRunService {
         }
         for (String turn : turns) {
             plan.put(turn, given.getOrDefault(turn, rest));
+        }
+        if (!given.containsKey("A2v")) {
+            plan.put("A2v", plan.get("A2"));
         }
         return plan;
     }
