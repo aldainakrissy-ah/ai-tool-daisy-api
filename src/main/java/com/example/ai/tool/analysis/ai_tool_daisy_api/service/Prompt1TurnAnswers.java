@@ -84,7 +84,11 @@ public final class Prompt1TurnAnswers {
         if (table == null || table.files().isEmpty()) {
             throw new IllegalArgumentException("Turn " + turn + " has no model answer to ingest");
         }
+        refuseIncomplete(turn, answer);
         Map<String, String> blocks = blocks(answer);
+        if (turn.equals("A1") && !blocks.containsKey("complaint_thread.tsv")) {  // v09p: no thread → header only
+            blocks.put("complaint_thread.tsv", config.headers().get("complaint_thread.tsv") + "\n");
+        }
         List<String> missing = table.files().stream().filter(name -> !blocks.containsKey(name)).toList();
         if (!missing.isEmpty()) {
             throw new RefusedException("answer lacks block(s): " + String.join(", ", missing));
@@ -92,7 +96,7 @@ public final class Prompt1TurnAnswers {
         List<String> notes = new ArrayList<>();
         joinBrokenLines(config, blocks, table.files(), notes);
         if (turn.equals("A1")) {
-            repairA1(blocks, files.get("observations.tsv"), notes);
+            repairA1(config, blocks, files.get("observations.tsv"), notes);
         }
         if (turn.equals("A2")) {  // v06a: the model writes only passes = yes rows; the backend completes the core filter grid
             quietly(() -> {
@@ -104,6 +108,17 @@ public final class Prompt1TurnAnswers {
                     notes.add("kernfilter: " + completed.added() + " regels met passes = no door de backend aangevuld");
                 }
             });
+        }
+        if (turn.equals("A3") && blocks.containsKey("a1_object.tsv") && blocks.containsKey("a1_selection.tsv")) {
+            try {  // v09r/v09l (SM v0.155, v0.152): 7.2A/E, then 7.3, by the backend
+                notes.addAll(Prompt1Selection.backendPrimary(blocks, files, config.ies()));
+                notes.addAll(Prompt1Selection.backendSecondary(blocks, files, config.ies(), config.headers()));
+            } catch (RefusedException e) {
+                throw e;
+            } catch (RuntimeException e) {
+                throw new RefusedException("a1_object.tsv: unreadable (" + e.getClass().getSimpleName() + ": " + e.getMessage()
+                        + "); return it with the header of doc 18");
+            }
         }
         List<FileWrite> writes = new ArrayList<>();
         for (String name : table.files()) {
@@ -125,16 +140,17 @@ public final class Prompt1TurnAnswers {
                 throw new RefusedException("directions.tsv: functional contribution(s) in context_ids (doc 18 allows only "
                         + "retained_context there; move to member_ids of its own group or drop): " + String.join("; ", bad));
             }
-            List<String> unconnected = unconnectedDominantContext(blocks);
+            // v09q: normally removed by dropUnconnectedDominantContext; refused only when that repair could not run
+            List<String> unconnected = Prompt1A1Repairs.unconnectedDominantContext(blocks);
             if (!unconnected.isEmpty()) {
                 throw new RefusedException("directions.tsv/priority.tsv: context of a dominant direction without an "
-                        + "established connection (no link in links.tsv to a member of the direction, and not in the "
-                        + "observation of a member): " + String.join("; ", unconnected) + ". SM Step 2 "
+                        + "established connection (no link in links.tsv to a member of the direction or to a connected "
+                        + "context meaning, and not in the observation of either): " + String.join("; ", unconnected) + ". SM Step 2 "
                         + "(priority_context_meaning_ids) and Step 8: context counts only with the connection the source "
                         + "states; a shared topic is never a ground. Remove the meaning from context_ids and "
                         + "context_meaning_ids of that direction, or record the source link that joins it.");
             }
-            checkDominance(blocks.get("cts_admission.tsv"), blocks.get("priority.tsv"));
+            checkDominance(blocks.get("priority.tsv"));
         }
         if (turn.equals("A2")) {
             Set<String> passed = new HashSet<>();
@@ -158,7 +174,7 @@ public final class Prompt1TurnAnswers {
             } catch (IllegalStateException e) {
                 throw new RefusedException("a1_selection.tsv: " + e.getMessage().replaceFirst("^a1_selection\\.tsv: ", "")
                         + ". Write the row 7.2D | <ie_ref> | primary for the selected IE (SM Step 5; with no "
-                        + "primary-eligible IE apply 7.1 PARTIAL-FIT PRIMARY), and one 7.3 row for every other candidate IE.");
+                        + "primary-eligible IE apply 7.1 PARTIAL-FIT PRIMARY); the backend writes the 7.3 rows.");
             }
         }
         return new Ingested(writes, table.closeSteps(), notes);
@@ -234,6 +250,8 @@ public final class Prompt1TurnAnswers {
         REPAIR_KEYS.put("directions.tsv", List.of("direction_id"));
         REPAIR_KEYS.put("cts_admission.tsv", List.of("direction_id"));
         REPAIR_KEYS.put("priority.tsv", List.of("direction_id"));
+        REPAIR_KEYS.put("priority_grounds.tsv", List.of("direction_id"));  // v09h
+        REPAIR_KEYS.put("complaint_thread.tsv", List.of("anchor_meaning_id"));  // v09p
         REPAIR_KEYS.put("ie_core_filter.tsv", List.of("ie_ref", "ftf_id"));
         REPAIR_KEYS.put("ie_ftf_cells.tsv", List.of("ie_ref", "ftf_id", "element_id"));
     }
@@ -244,8 +262,8 @@ public final class Prompt1TurnAnswers {
 
     /**
      * v05: applies the rows of a repair answer to the blocks of the refused answer. A row replaces the row
-     * with the same key, a new key adds a row (a new ie_ftf_cells row gets the next seq), and a row whose
-     * first cell after the key is DELETE removes that row (Jan's {@code merge_patch}).
+     * with the same key (also a broken row with too few columns, v08a), a new key adds a row (a new ie_ftf_cells row
+     * gets the next seq), and a row whose first cell after the key is DELETE removes that row (Jan's {@code merge_patch}).
      */
     public static Merged mergePatch(String answer, String patch) {
         Map<String, String> blocks = blocks(answer);
@@ -269,11 +287,12 @@ public final class Prompt1TurnAnswers {
             int seq = head.indexOf("seq");
             List<String[]> rows = new ArrayList<>();
             lines.subList(1, lines.size()).stream().filter(l -> !l.isBlank()).forEach(l -> rows.add(l.split("\t", -1)));
+            // v08a: a broken row (too few columns) is matched by its key too, so the repaired row replaces it
             Map<List<String>, Integer> position = new HashMap<>();
             for (int j = 0; j < rows.size(); j++) {
                 String[] r = rows.get(j);
-                if (r.length == head.size()) {
-                    position.put(keyIndex.stream().map(i -> r[i]).toList(), j);
+                if (r.length > maxKey) {
+                    position.putIfAbsent(keyIndex.stream().map(i -> r[i].strip()).toList(), j);
                 }
             }
             int added = 0;
@@ -324,55 +343,28 @@ public final class Prompt1TurnAnswers {
         return new Merged(String.join("\n\n", text), notes);
     }
 
+    private static final Pattern INCOMPLETE = Pattern.compile("EXECUTION_INCOMPLETE[^\\n]{0,300}");
+
     /**
-     * v05d: for each dominant direction (priority.tsv), every meaning in its context_ids (directions.tsv)
-     * or context_meaning_ids (priority.tsv) must be joined to a member of that direction by a link, or
-     * sit in the observation of a member. Returns "FD_x: Mnnn" for each one that is not.
+     * v08n: an answer that reports EXECUTION_INCOMPLETE is never accepted: unfinished work is technical only, never a
+     * client result (SM §0). The runner first continues it in the same conversation (v08o); this refusal is the last step.
      */
-    static List<String> unconnectedDominantContext(Map<String, String> blocks) {
-        Map<String, Map<String, String>> meanings = Prompt1Tsv.byId(blocks.get("meanings.tsv"), "meaning_id");
-        Map<String, Map<String, String>> directions = Prompt1Tsv.byId(blocks.get("directions.tsv"), "direction_id");
-        List<Map<String, String>> links = Prompt1Tsv.rows(blocks.get("links.tsv"));
-        List<String> bad = new ArrayList<>();
-        for (Map<String, String> p : Prompt1Tsv.rows(blocks.get("priority.tsv"))) {
-            if (!"dominant".equals(p.getOrDefault("priority_status", "").strip()) || !directions.containsKey(p.get("direction_id"))) {
-                continue;
-            }
-            Map<String, String> d = directions.get(p.get("direction_id"));
-            Set<String> members = new HashSet<>(Prompt1Tsv.ids(d.get("member_ids")));
-            Set<String> observations = new HashSet<>();
-            members.stream().filter(m -> meanings.containsKey(m))
-                    .forEach(m -> observations.add(meanings.get(m).get("observation_id")));
-            LinkedHashSet<String> context = new LinkedHashSet<>(Prompt1Tsv.ids(d.get("context_ids")));
-            context.addAll(Prompt1Tsv.ids(p.get("context_meaning_ids")));
-            for (String m : context) {
-                if (members.contains(m) || observations.contains(meanings.getOrDefault(m, Map.of()).get("observation_id"))) {
-                    continue;
-                }
-                boolean linked = links.stream().anyMatch(l -> {
-                    String from = l.get("from_meaning_id");
-                    String to = l.get("to_meaning_id");
-                    return (m.equals(from) && members.contains(to)) || (m.equals(to) && members.contains(from));
-                });
-                if (!linked) {
-                    bad.add(p.get("direction_id") + ": " + m);
-                }
-            }
+    static void refuseIncomplete(String turn, String answer) {
+        Matcher m = INCOMPLETE.matcher(answer);
+        if (m.find()) {
+            String found = m.group().strip();
+            throw new RefusedException("the answer reports EXECUTION_INCOMPLETE: " + found.substring(0, Math.min(300, found.length()))
+                    + "\nThe requested steps of turn " + turn + " are not finished. Continue from the first unassessed item "
+                    + "and return the complete files of this turn; workload is never a ground to stop (SM §0).");
         }
-        return bad;
     }
 
     /**
-     * The two Step 2 errors of Jan's validate_run.py (v0.131): no dominant direction at all, or every
-     * admitted direction dominant (with at least two). Either leaves Step 5 without a sound primary IE.
+     * The Step 2 error of Jan's validate_run.py: no dominant direction at all leaves Step 5 without a primary IE. Since
+     * SM v0.150 (v09h) the backend compares the clusters, and every admitted direction dominant is a valid outcome
+     * (no difference after step 3; Step 7 decides further), so that is no longer refused.
      */
-    static void checkDominance(String admission, String priority) {
-        Set<String> admitted = new LinkedHashSet<>();
-        for (Map<String, String> row : Prompt1Tsv.rows(admission)) {
-            if ("admitted".equals(row.getOrDefault("decision", "").strip())) {
-                admitted.add(row.get("direction_id"));
-            }
-        }
+    static void checkDominance(String priority) {
         Set<String> dominant = new LinkedHashSet<>();
         for (Map<String, String> row : Prompt1Tsv.rows(priority)) {
             if ("dominant".equals(row.getOrDefault("priority_status", "").strip())) {
@@ -383,10 +375,6 @@ public final class Prompt1TurnAnswers {
             throw new RefusedException("priority.tsv: no dominant direction (SM Step 2: stap 2 geen dominante richting). "
                     + "Compare the admitted directions again on the grounds G1–G4 and mark the highest position dominant; "
                     + "check in cts_admission.tsv that every functioning direction with a tension is admitted (3.7A).");
-        }
-        if (admitted.size() >= 2 && dominant.containsAll(admitted)) {
-            throw new RefusedException("priority.tsv: all " + admitted.size() + " admitted directions are dominant (SM Step 2); "
-                    + "compare them again on the grounds G1–G4: dominant is the highest position only.");
         }
     }
 
@@ -427,6 +415,7 @@ public final class Prompt1TurnAnswers {
      */
     public static Ingested ingestC(Prompt1TurnConfig config, String heta, String answer, Map<String, String> files,
                                    List<String> signals, String hetaName) {
+        refuseIncomplete("C_" + heta, answer);
         Map<String, String> blocks = blocks(answer);
         List<String> missing = config.cFiles().stream().filter(name -> !blocks.containsKey(name)).toList();
         if (!missing.isEmpty()) {
@@ -758,8 +747,18 @@ public final class Prompt1TurnAnswers {
 
     // ---- A1 repairs (form only, no judgement) ------------------------------------------------------------
 
-    private static void repairA1(Map<String, String> blocks, String observations, List<String> notes) {
+    /**
+     * The A1 repairs in Jan's order (v09y): the link format (v09y), format, one grouping row per direction × meaning (v09q), member_ids from the
+     * grouping, the fixed columns (v08d), the complaint-thread links (v09q), Step 2 by the backend (v09h, refused when
+     * priority_grounds.tsv is unusable), the basis of a
+     * non-dominant direction, unconnected dominant context removed (v09q), contributions out of context_ids, the meanings
+     * of empty intake fields.
+     */
+    private static void repairA1(Prompt1TurnConfig config, Map<String, String> blocks, String observations, List<String> notes) {
+        // v09y: one link per meaning and the Dutch question_structure scope, before every other repair
+        quietly(() -> notes.addAll(Prompt1A1Repairs.repairLinkFormat(blocks, config.headers().get("links.tsv"))));
         quietly(() -> notes.addAll(repairA1Format(blocks, observations == null ? null : observationTexts(observations))));
+        quietly(() -> notes.addAll(Prompt1A1Repairs.dedupeGrouping(blocks)));
         quietly(() -> {
             List<String> fixed = new ArrayList<>();
             blocks.put("directions.tsv", syncMembers(blocks.get("meanings.tsv"), blocks.get("grouping.tsv"),
@@ -768,6 +767,22 @@ public final class Prompt1TurnAnswers {
                 notes.add("member_ids overgenomen uit grouping.tsv: " + String.join(", ", fixed));
             }
         });
+        quietly(() -> notes.addAll(Prompt1A1Repairs.fillA1Fixed(blocks)));
+        if (observations != null) {
+            quietly(() -> notes.addAll(Prompt1A1Repairs.completeThreadLinks(blocks, observations,
+                    config.headers().get("links.tsv"))));
+        }
+        if (blocks.containsKey("priority_grounds.tsv")) {  // v09h (SM v0.150): Step 2 comparison by the backend
+            try {
+                notes.addAll(Prompt1Priority.backendPriority(blocks, observations, config.headers().get("priority.tsv"),
+                        java.time.Year.now().getValue()));
+            } catch (RefusedException e) {
+                throw e;
+            } catch (RuntimeException e) {
+                throw new RefusedException("priority_grounds.tsv: unreadable (" + e.getClass().getSimpleName() + ": "
+                        + e.getMessage() + "); return it with the header of doc 18");
+            }
+        }
         quietly(() -> {
             List<String> dropped = new ArrayList<>();
             blocks.put("priority.tsv", trimPriorityBasis(blocks.get("directions.tsv"), blocks.get("priority.tsv"), dropped));
@@ -776,6 +791,7 @@ public final class Prompt1TurnAnswers {
                         + String.join("; ", dropped));
             }
         });
+        quietly(() -> notes.addAll(Prompt1A1Repairs.dropUnconnectedDominantContext(blocks)));
         quietly(() -> {
             List<String> moved = new ArrayList<>();
             blocks.put("directions.tsv", dropContributionContext(blocks.get("meanings.tsv"), blocks.get("directions.tsv"), moved));
@@ -833,8 +849,8 @@ public final class Prompt1TurnAnswers {
 
     /**
      * Jan's {@code repair_a1_format}: a qualification written as 'category&lt;TAB&gt;wording' is joined
-     * with '='; a bare category is dropped; an excerpt that differs from its source only in capitals
-     * takes the source wording; a link from a meaning to itself is dropped unless cited elsewhere.
+     * with '='; a bare category is dropped; an excerpt that differs from its source only in capitals, or in one
+     * garbled word (v08a), takes the source wording; a link from a meaning to itself is dropped unless cited elsewhere.
      */
     static List<String> repairA1Format(Map<String, String> blocks, Map<String, String> observationTexts) {
         List<String> notes = new ArrayList<>();
@@ -876,6 +892,7 @@ public final class Prompt1TurnAnswers {
         }
         if (observationTexts != null && !observationTexts.isEmpty()) {
             List<String> cased = new ArrayList<>();
+            List<String> garbled = new ArrayList<>();
             for (String name : List.of("meanings.tsv", "links.tsv")) {
                 if (!blocks.containsKey(name)) {
                     continue;
@@ -904,7 +921,17 @@ public final class Prompt1TurnAnswers {
                     } else {
                         carriers = List.of(row.getOrDefault("observation_id", ""));
                     }
-                    String fixed = fixCase(cells[e], carriers.stream().map(o -> observationTexts.getOrDefault(o, "")).toList());
+                    List<String> texts = carriers.stream().map(o -> observationTexts.getOrDefault(o, "")).toList();
+                    String fixed = fixCase(cells[e], texts);
+                    if (fixed.equals(cells[e])) {  // v08a: one garbled word
+                        String restored = Prompt1A1Repairs.fixGarbled(cells[e], texts);
+                        if (!restored.equals(cells[e])) {
+                            garbled.add(cells[0] + " '" + cells[e] + "' → '" + restored + "'");
+                            cells[e] = restored;
+                            rows.set(n, String.join("\t", cells));
+                            continue;
+                        }
+                    }
                     if (!fixed.equals(cells[e])) {
                         cells[e] = fixed;
                         rows.set(n, String.join("\t", cells));
@@ -915,6 +942,9 @@ public final class Prompt1TurnAnswers {
             }
             if (!cased.isEmpty()) {
                 notes.add("excerpt gelijkgemaakt aan de hoofdletters van de bron: " + String.join(", ", cased));
+            }
+            if (!garbled.isEmpty()) {
+                notes.add("verminkt woord in excerpt hersteld naar de brontekst: " + String.join("; ", garbled));
             }
         }
         if (blocks.containsKey("links.tsv")) {

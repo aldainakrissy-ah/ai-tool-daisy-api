@@ -29,19 +29,26 @@ public final class Prompt1ProductionJson {
     }
 
     /**
-     * {@code production_output}: client name from the intake (structured_data.client_name), IEs as "&lt;ref&gt; &lt;title&gt;",
+     * {@code production_output}: client name from the intake (structured_data.client_name, otherwise first_name +
+     * family_name or last_name, v08l/v08t), IEs as "&lt;ref&gt; &lt;title&gt;",
      * the teleonic pattern = identity and functional directionality of the dominant FTF(s) of Steps 1–2, A3 direct and
      * indirect as HETA_JSON_IDENTIFIER, B1/B2 items {nr, label, ID, qest_json}, B3 items {nr, heta_id, heta_json}.
      *
      * @throws IllegalStateException when the intake has no client name
      */
     public static ObjectNode production(JsonNode control, String observations) {
-        String name = Prompt1Tsv.rows(observations).stream()
-                .filter(o -> "client_name".equals(o.get("source_label")))
-                .map(o -> o.getOrDefault("source_value", "")).findFirst().orElse("");
-        name = Prompt1Tsv.strip(name.strip(), "\"").strip();
+        List<Map<String, String>> obs = Prompt1Tsv.rows(observations);
+        Function<String, String> value = label -> Prompt1Tsv.strip(obs.stream().filter(o -> label.equals(o.get("source_label")))
+                .map(o -> o.getOrDefault("source_value", "")).findFirst().orElse("").strip(), "\"").strip();
+        // v08l: without structured_data.client_name the name is first_name + family_name (personal data in bio);
+        // v08t: last_name is accepted as family_name (demographic files)
+        String name = value.apply("client_name");
         if (name.isEmpty()) {
-            throw new IllegalStateException("output.json: client_name (structured_data.client_name) not found in observations.tsv");
+            String family = value.apply("family_name").isEmpty() ? value.apply("last_name") : value.apply("family_name");
+            name = String.join(" ", java.util.stream.Stream.of(value.apply("first_name"), family).filter(x -> !x.isEmpty()).toList());
+        }
+        if (name.isEmpty()) {
+            throw new IllegalStateException("output.json: client_name (or first_name/family_name) not found in observations.tsv");
         }
         Function<JsonNode, String> ie = x -> clean((x.path("ie_ref").asText() + " " + x.path("ie_title").asText()).strip());
         List<String> pattern = new ArrayList<>();

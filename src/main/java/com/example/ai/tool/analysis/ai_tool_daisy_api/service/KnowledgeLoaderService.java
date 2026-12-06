@@ -205,8 +205,8 @@ public class KnowledgeLoaderService {
 
     /**
      * Keys that Prompt 1 looks up directly and that must therefore exist after loading:
-     * the 19 IE Functional Roles and reverse-index blocks in R4, the 43 HETA Functional Roles
-     * and the general chapters in R3, the 19 element and A2 blocks in R5 (plus R5:README from v2),
+     * the IE Functional Roles and reverse-index blocks in R4 (19, or 20 from R4 v6), the 43 HETA Functional Roles
+     * and the general chapters in R3, the element and A2 blocks in R5 (20 from R5 v5; plus R5:README from v2),
      * the 43 HETA records in keyed 06 (V12 and later), one module per HETA in 05, the three
      * questionnaire sections in 07, and the named concept passages in keyed 01–03 (01 v4, 02 v04 and
      * 03 v05 on). Keys introduced in a later version are only expected from that version.
@@ -215,13 +215,15 @@ public class KnowledgeLoaderService {
         List<String> expected = new ArrayList<>();
         switch (documentCode) {
             case "R4" -> {
-                for (int i = 2; i <= 20; i++) {
+                // R4 v6 adds IE 22.21 Energy Management
+                for (int i = 2; i <= (versionNumber(version) >= 6 ? 21 : 20); i++) {
                     expected.add("R4:22." + i + ":01");
                     expected.add("R4:INDEX:22." + i);
                 }
             }
             case "R3" -> {
-                expected.addAll(List.of("R3:22.0", "R3:22.1", "R3:22.21"));
+                // R3 v07 renumbers the general chapter 22.21 to 22.22 (22.21 is now an IE)
+                expected.addAll(List.of("R3:22.0", "R3:22.1", versionNumber(version) >= 7 ? "R3:22.22" : "R3:22.21"));
                 for (int i = 24; i <= 66; i++) {
                     expected.add("R3:22." + i + ".2");
                     if (versionNumber(version) >= 6) {
@@ -238,7 +240,8 @@ public class KnowledgeLoaderService {
                 if (versionNumber(version) >= 2) {
                     expected.add("R5:README");
                 }
-                for (int i = 2; i <= 20; i++) {
+                // R5 v5 (derived from R4 v6) adds IE 22.21
+                for (int i = 2; i <= (versionNumber(version) >= 5 ? 21 : 20); i++) {
                     expected.add("R5:ELEM:22." + i);
                     expected.add("R5:A2:22." + i);
                 }

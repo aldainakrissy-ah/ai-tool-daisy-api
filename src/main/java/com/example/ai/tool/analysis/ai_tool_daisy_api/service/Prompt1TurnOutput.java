@@ -447,7 +447,10 @@ public final class Prompt1TurnOutput {
         return items;
     }
 
-    /** SM 15.3 (doc 07 B2 row 10): sum of intake scores 5.8–5.10 ≥ 6, or 5.8 ≥ 3; a missing or non-numeric score gives none. */
+    /**
+     * SM 15.3 (doc 07 B2 row 10): sum of intake scores 5.8–5.10 ≥ 6, or 5.8 ≥ 3; a missing score, or an answer without
+     * exactly one number, gives none ({@link #ysqScore}).
+     */
     static boolean ysqTrigger(String observations) {
         Map<String, String> scores = new HashMap<>();
         for (Map<String, String> o : Prompt1Tsv.rows(observations)) {
@@ -456,14 +459,27 @@ public final class Prompt1TurnOutput {
                 scores.put(label, obsAnswer(o));
             }
         }
-        try {
-            double a = Double.parseDouble(scores.get("5.8").strip().replace(',', '.'));
-            double b = Double.parseDouble(scores.get("5.9").strip().replace(',', '.'));
-            double c = Double.parseDouble(scores.get("5.10").strip().replace(',', '.'));
-            return a + b + c >= 6 || a >= 3;
-        } catch (RuntimeException e) {
-            return false;
+        return ysqTrigger(ysqScore(scores.get("5.8")), ysqScore(scores.get("5.9")), ysqScore(scores.get("5.10")));
+    }
+
+    /** The YSQ trigger from the three scores (null = no score, so no trigger). */
+    static boolean ysqTrigger(Double a, Double b, Double c) {
+        return a != null && b != null && c != null && (a + b + c >= 6 || a >= 3);
+    }
+
+    private static final Pattern NUMBER = Pattern.compile("\\d+(?:[.,]\\d+)?");
+
+    /**
+     * v08m (Jan's {@code ysq_score}): the score in a YSQ screener answer is the one number in it ("4", "score = 4",
+     * "4 punten"); no number or more than one = no score.
+     */
+    static Double ysqScore(String answer) {
+        Matcher m = NUMBER.matcher(answer == null ? "" : answer);
+        List<String> found = new ArrayList<>();
+        while (m.find()) {
+            found.add(m.group());
         }
+        return found.size() == 1 ? Double.valueOf(found.get(0).replace(',', '.')) : null;
     }
 
     // ---- the final JSON ----------------------------------------------------------------------------------

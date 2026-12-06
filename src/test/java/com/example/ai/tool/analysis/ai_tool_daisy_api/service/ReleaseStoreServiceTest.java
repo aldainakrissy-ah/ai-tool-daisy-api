@@ -25,7 +25,7 @@ import static org.mockito.Mockito.*;
 
 /**
  * The release store: package checks, nothing stored for a refused package, activation and rollback, and
- * Jan's v0.139 files as a release that a run reads back unchanged (when KNOWLEDGE_MARKDOWN_DIR and
+ * Jan's v0.157 files as a release that a run reads back unchanged (when KNOWLEDGE_MARKDOWN_DIR and
  * PROMPT1_TURNS_CONFIG are set). No file content is printed.
  */
 class ReleaseStoreServiceTest {
@@ -176,10 +176,10 @@ class ReleaseStoreServiceTest {
         assertTrue(store.activate("unknown").isEmpty());
     }
 
-    /** Jan's v0.139 files as one package, as the manifest in sourceData/releases lists them. */
+    /** Jan's v0.157 files as one package, as the manifest in sourceData/releases lists them. */
     private static Map<String, byte[]> janPackage(Path sources) throws Exception {
         Map<String, byte[]> entries = new LinkedHashMap<>();
-        StringBuilder manifest = new StringBuilder("{\"prompt\":\"P1\",\"release\":\"P1-v0.139\",\"changes\":\"test\",\"files\":[");
+        StringBuilder manifest = new StringBuilder("{\"prompt\":\"P1\",\"release\":\"" + Prompt1TestFiles.RELEASE + "\",\"changes\":\"test\",\"files\":[");
         Map<String, String> roles = new LinkedHashMap<>();
         roles.put(SM, "system_message");
         roles.put(DOC18, "doc18");
@@ -193,8 +193,8 @@ class ReleaseStoreServiceTest {
             entries.put(role.getKey(), Files.readAllBytes(sources.resolve(role.getKey())));
             manifest.append("{\"file\":\"").append(role.getKey()).append("\",\"role\":\"").append(role.getValue()).append("\"},");
         }
-        entries.put("turns-v0139.json", Files.readAllBytes(Prompt1TestFiles.turnConfigFile()));
-        manifest.append("{\"file\":\"turns-v0139.json\",\"role\":\"turn_config\"}]}");
+        entries.put("turns-v0157.json", Files.readAllBytes(Prompt1TestFiles.turnConfigFile()));
+        manifest.append("{\"file\":\"turns-v0157.json\",\"role\":\"turn_config\"}]}");
         entries.put("manifest.json", utf8(manifest.toString()));
         return entries;
     }
@@ -213,17 +213,17 @@ class ReleaseStoreServiceTest {
         assertTrue(report.passed(), () -> report.checks().stream().filter(c -> !c.ok()).toList().toString());
         assertEquals("DRAFT", report.status());
         assertEquals(Map.of("01", "v4", "02", "v04", "03", "v05", "05", "v6", "06", "v12", "07", "v9",
-                "R3", "v06", "R4", "v5", "R5", "v2"), report.documentVersions());
+                "R3", "v07", "R4", "v6", "R5", "v5"), report.documentVersions());
         assertEquals(14, report.files().size());
         assertTrue(files.stream().filter(f -> f.getRole().equals("reference")).allMatch(f -> f.getContent() == null),
                 "reference documents go to the knowledge tables, not into the release files");
-        verify(knowledgeLoader).loadReleaseDocuments(eq("P1-v0.139"), argThat(documents -> documents.size() == 9));
+        verify(knowledgeLoader).loadReleaseDocuments(eq(Prompt1TestFiles.RELEASE), argThat(documents -> documents.size() == 9));
         verify(sourcePackageService).clearSnapshot();
 
         store.activate(report.id());
         Prompt1Release release = new Prompt1ReleaseService(releaseRepository, fileRepository, sourcePackageService,
                 objectMapper).current();
-        assertEquals("P1-v0.139", release.name());
+        assertEquals(Prompt1TestFiles.RELEASE, release.name());
         assertEquals(Files.readString(sources.resolve(SM)), release.systemMessage(), "the system message is unchanged");
         assertEquals(Files.readString(sources.resolve(DOC18)), release.doc18());
         assertEquals(Files.readString(sources.resolve(SCHEMA)), release.schemaText());

@@ -12,7 +12,7 @@ import java.util.Set;
 
 /**
  * The fixed tables and texts of Jan's turn-based Prompt 1 route for one release, kept as data
- * (e.g. {@code turns-v0139.json}, a file of the release, never in the repository) so that most of
+ * (e.g. {@code turns-v0157.json}, a file of the release, never in the repository) so that most of
  * his weekly updates are edits to a file, not to code. Ported from {@code daisy_preload.py}: {@code SM_SECTIONS}, {@code S0_DROP},
  * {@code S0_D_ONLY}, {@code HEADERS}, {@code TURNS}, the doc 18 parts per turn and the turn texts.
  *
@@ -47,14 +47,17 @@ public record Prompt1TurnConfig(String release, String backend, List<String> ies
     }
 
     /**
-     * The backend version this code implements (Jan's daisy_preload.py v07a: core filter yes rows, no A2, production
-     * JSON). A release made for another backend (e.g. v0.136, backend v06) cannot run on it: its turns and output differ.
+     * The backend version this code implements (Jan's daisy_preload.py v09w, Prompt 1 parts: Step 2 and Step 5 by the
+     * backend, turn A2v, 20 IEs). A release made for another backend (e.g. v0.139, backend v07) cannot run on it: its
+     * turns, working files and output differ. The code also has Jan's v09y link repair, which changes no release file,
+     * so v09w releases (P1-v0.157) stay valid.
      */
-    public static final String BACKEND = "v07";
+    public static final String BACKEND = "v09w";
 
     /** The turn texts this backend uses; a release without one would fail only partway through a run. */
-    static final List<String> REQUIRED_TEXTS = List.of("trimNote", "sigNotFound", "a1", "a1Nulls", "a2", "a3", "a3YesOnly",
-            "a3PartialFit", "a3Others");
+    static final List<String> REQUIRED_TEXTS = List.of("trimNote", "sigNotFound", "a1", "a1Nulls", "a1Fixed", "a2",
+            "a2Referent", "a2v", "a3", "a3YesOnly", "a3Core", "a3CoreNone", "a3PartialFit", "a3Object", "a3NoPairs",
+            "incomplete", "incompleteRef");
 
     private static final ObjectMapper MAPPER = new ObjectMapper()
             .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, true);
@@ -87,7 +90,7 @@ public record Prompt1TurnConfig(String release, String backend, List<String> ies
         if (!BACKEND.equals(config.backend())) {
             throw new IllegalArgumentException("Release " + config.release() + " is made for backend "
                     + (config.backend() == null ? "v06 or older" : config.backend()) + "; this server runs backend " + BACKEND
-                    + ". Upload a release for " + BACKEND + " (e.g. P1-v0.139).");
+                    + ". Upload a release for " + BACKEND + " (e.g. P1-v0.157).");
         }
         List<String> missingTexts = REQUIRED_TEXTS.stream()
                 .filter(name -> config.texts() == null || !config.texts().containsKey(name)).toList();

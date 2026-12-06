@@ -47,6 +47,7 @@ public final class Prompt1TurnMessages {
         if (!nulls.isEmpty()) {
             intro += config.text("a1Nulls", Map.of("nulls", String.join(", ", nulls)));
         }
+        intro += config.text("a1Fixed"); // v08d: the columns the backend fills by fixed rules
         List<String> parts = new ArrayList<>(List.of(intro, "CURRENT_RUN_DATE: " + runDate, "",
                 "=== CLOSED STEP 0 INVENTORY (server) ==="));
         parts.add(filesBlock("manifest.tsv", manifest));
@@ -72,7 +73,8 @@ public final class Prompt1TurnMessages {
     /** Turn A2 (Step 4): the closed Steps 1–3 in play, the R4 lookup, and per IE its R4:01 and R5:ELEM keys. */
     public static String a2(Prompt1TurnConfig config, String runLabel, Map<String, String> files, Sources sources,
                             List<String> doc18Part) {
-        List<String> parts = new ArrayList<>(List.of(config.text("a2") + config.text("trimNote"), "",
+        // v09s: the referent of a complaint_thread / QUESTION_STRUCTURE link (also in A2v)
+        List<String> parts = new ArrayList<>(List.of(config.text("a2") + config.text("a2Referent") + config.text("trimNote"), "",
                 "=== CLOSED STEPS 1–3 ==="));
         parts.addAll(closedSteps1To3(files));
         parts.addAll(List.of("", "=== STEP 4: R4 LOOKUP ===", text(sources.r4Lookup("4"))));
@@ -89,7 +91,67 @@ public final class Prompt1TurnMessages {
         return prompt(config, "A2", runLabel, parts);
     }
 
-    /** Turn A3 (Step 5): Steps 1–4 with the derived candidates, the partial-fit note if needed, the candidates' R4 entries. */
+    /**
+     * Turn A2v (v09i, Step 4 cell check; Jan's {@code make_a2v}): the cells to check with their role and canonical
+     * phrase, the directions, meanings and links of their FTFs, the observations of short answers among them (v09j),
+     * and per IE its R4:01 and R5:ELEM keys.
+     *
+     * @param cells     the decisive cells ({@link Prompt1CellCheck#targets}), never empty (no model call otherwise)
+     * @param elemTexts IE → the text of its R5:ELEM key (for the role and canonical phrase of each cell)
+     */
+    static String a2v(Prompt1TurnConfig config, String runLabel, Map<String, String> files, List<Prompt1CellCheck.Cell> cells,
+                      Map<String, String> elemTexts, Sources sources, List<String> doc18Part) {
+        List<String> ftfs = cells.stream().map(c -> c.ftf()).distinct().toList();
+        List<String> ies = cells.stream().map(c -> c.ie()).distinct().toList();
+        Set<String> directionIds = new HashSet<>();
+        ftfs.forEach(f -> directionIds.add(Prompt1Tsv.directionOf(f)));
+        Map<String, Map<String, String>> directions = Prompt1Tsv.byId(file(files, "directions.tsv"), "direction_id");
+        List<Map<String, String>> links = Prompt1Tsv.rows(file(files, "links.tsv"));
+        Set<String> meaningIds = new HashSet<>();
+        Set<String> linkIds = new HashSet<>();
+        for (String f : ftfs) {
+            Prompt1CellCheck.Scope scope = Prompt1CellCheck.ftfScope(directions, links, f);
+            meaningIds.addAll(scope.meanings());
+            linkIds.addAll(scope.links());
+        }
+        Map<String, Prompt1CellCheck.Elements> elements = new HashMap<>();
+        ies.forEach(ie -> elements.put(ie, Prompt1CellCheck.r5Required(elemTexts.get(ie), ie)));
+        List<String> table = new ArrayList<>(List.of("ie_ref\tftf_id\telement_id\trole\tcanonical_phrase"));
+        for (Prompt1CellCheck.Cell c : cells) {
+            String[] row = elements.get(c.ie()).rows().getOrDefault(c.element(), new String[]{"?", "?"});
+            table.add(c.ie() + "\t" + c.ftf() + "\t" + c.element() + "\t" + row[0] + "\t" + row[1]);
+        }
+        List<String> parts = new ArrayList<>(List.of(config.text("a2v") + config.text("a2Referent"), "",
+                "=== CELLS TO CHECK (" + cells.size() + ") ===", String.join("\n", table), "",
+                "=== FTFs OF THESE CELLS (closed Steps 1–3) ===",
+                filteredBlock("directions.tsv", file(files, "directions.tsv"), row -> directionIds.contains(row.get("direction_id"))),
+                filteredBlock("meanings.tsv", file(files, "meanings.tsv"), row -> meaningIds.contains(row.get("meaning_id"))),
+                filteredBlock("links.tsv", file(files, "links.tsv"), row -> linkIds.contains(row.get("link_id")))));
+        Map<String, Map<String, String>> meanings = Prompt1Tsv.byId(file(files, "meanings.tsv"), "meaning_id");
+        Set<String> observationIds = new HashSet<>();
+        meaningIds.stream().filter(m -> meanings.containsKey(m)).forEach(m -> {
+            observationIds.add(meanings.get(m).get("observation_id"));
+            observationIds.addAll(Prompt1Tsv.commaList(meanings.get(m).get("carrier_observation_ids")));
+        });
+        parts.add(filteredBlock("observations.tsv", file(files, "observations.tsv"),
+                row -> observationIds.contains(row.get("observation_id")) && Prompt1CellCheck.shortAnswer(row)));
+        // every IE's two keys in one read (one retrieval-log write), in the same order as one read per IE
+        List<String> keys = new ArrayList<>();
+        ies.forEach(ie -> keys.addAll(List.of("R4:" + ie + ":01", "R5:ELEM:" + ie)));
+        List<KeyText> texts = sources.keys("4", keys);
+        for (int i = 0; i < ies.size(); i++) {
+            parts.add("");
+            parts.add("=== IE " + ies.get(i) + " ===");
+            parts.addAll(keysBlock(config, texts.subList(2 * i, 2 * i + 2)));
+        }
+        parts.addAll(doc18Part);
+        return prompt(config, "A2v", runLabel, parts);
+    }
+
+    /**
+     * Turn A3 (Step 5): Steps 1–4 with the derived candidates, the core FTFs (v09t), the partial-fit note if needed, the
+     * shared FTF pairs for a1_object.tsv with their changing part (v09l/v09m), the candidates' R4 entries.
+     */
     public static String a3(Prompt1TurnConfig config, String runLabel, Map<String, String> files, Sources sources,
                             List<String> doc18Part) {
         StringBuilder intro = new StringBuilder(config.text("a3")).append(config.text("trimNote"));
@@ -102,7 +164,14 @@ public final class Prompt1TurnMessages {
         body.add(filesBlock("a1_ie_candidates.tsv", file(files, "a1_ie_candidates.tsv")));
         List<String> candidates = new ArrayList<>(Prompt1Tsv.rows(file(files, "a1_ie_candidates.tsv")).stream()
                 .map(row -> row.get("ie_ref")).toList());
-        List<String> others = List.copyOf(candidates);
+        // v09t (SM v0.156 7.2A): name the core FTF(s) of the dominant cluster when there is more than one dominant FTF
+        Prompt1Selection.Core core = Prompt1Selection.dominantCore(Prompt1Selection.eligible(file(files, "a1_ie_candidates.tsv")),
+                file(files, "priority_grounds.tsv"));
+        if (core.all().size() > 1) {
+            List<String> rest = core.all().stream().filter(f -> !core.core().contains(f)).toList();
+            intro.append(config.text("a3Core", Map.of("core", String.join(", ", core.core()),
+                    "others", rest.isEmpty() ? config.text("a3CoreNone") : String.join(", ", rest))));
+        }
         Map<String, List<String>> partialFit = Prompt1TurnRules.partialFit(file(files, "a1_ie_candidates.tsv"),
                 file(files, "priority.tsv"), file(files, "ie_core_filter.tsv"));
         if (!partialFit.isEmpty()) {
@@ -112,10 +181,19 @@ public final class Prompt1TurnMessages {
             body.add(filesBlock("ie_ftf_cells.tsv", file(files, "ie_ftf_cells.tsv")));
             partialFit.keySet().stream().filter(ie -> !candidates.contains(ie)).forEach(ie -> candidates.add(ie));
         }
-        intro.append(config.text("a3Others", Map.of("others", others.isEmpty() ? Prompt1Tsv.EMPTY : String.join(", ", others))));
+        // v09l/v09m (SM v0.152 7.3): the shared FTFs the model judges in a1_object.tsv, with their fixed changing part
+        Map<String, List<String>> pairs = Prompt1Selection.sharedPairs(file(files, "ie_membership.tsv"), candidates, config.ies());
+        List<String> listedPairs = new ArrayList<>();
+        pairs.forEach((f, ies) -> listedPairs.add(f + ": " + String.join(", ", ies)));
+        intro.append(config.text("a3Object", Map.of("pairs", listedPairs.isEmpty() ? config.text("a3NoPairs") : String.join("; ", listedPairs))));
+        List<String> changing = Prompt1Selection.changingParts(pairs, files);
         List<String> parts = new ArrayList<>(List.of(intro.toString(), "",
                 "=== CLOSED STEPS 1–4 (with the server results of derive_ie_candidates) ==="));
         parts.addAll(body);
+        if (!changing.isEmpty()) {
+            parts.addAll(List.of("", "=== CHANGING PART PER SHARED FTF (closed CTS tension_basis, Step 3) ==="));
+            parts.addAll(changing);
+        }
         parts.addAll(List.of("", "=== R4 ENTRIES OF THE CANDIDATE IEs ==="));
         parts.addAll(keysBlock(config, sources.keys("5", candidates.stream().map(ie -> "R4:" + ie + ":01").toList())));
         parts.addAll(doc18Part);

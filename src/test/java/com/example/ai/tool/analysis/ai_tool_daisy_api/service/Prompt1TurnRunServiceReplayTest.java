@@ -92,12 +92,21 @@ class Prompt1TurnRunServiceReplayTest {
         ReflectionTestUtils.setField(service, "model", "replay");
     }
 
-    /** Jan's recorded answer per turn; the instructions must be Jan's SM cut for that turn. */
+    /**
+     * Jan's recorded answer per turn; the instructions must be Jan's SM cut for that turn when his run used the SM
+     * version of the release (an older run, e.g. pg_run45 on v0.156, is replayed without that comparison).
+     */
     private Prompt1TurnRunService.Model recorded(List<String> labels, Map<String, String> overrides) {
+        boolean sameSm;
+        try {
+            sameSm = Prompt1TestFiles.sameSmAsRun(replay, release.systemMessage());
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException(e);
+        }
         return (turn, label, instructions, input, previous) -> {
             labels.add(label);
             try {
-                if (previous == null) {
+                if (previous == null && sameSm) {
                     assertEquals(Files.readString(replay.resolve("prompts/" + turn + ".sm.txt")), instructions, "SM cut " + turn);
                 }
                 String answer = previous == null && overrides.containsKey(turn) ? overrides.get(turn)
@@ -110,8 +119,15 @@ class Prompt1TurnRunServiceReplayTest {
         };
     }
 
+    /** The client files of the replayed run (Klaas for pg_run45, Isabell for pg_run21). */
     private List<IntakeFile> klaas() throws Exception {
-        return List.of(file("Klaas_persoonlijke_gegevens zonder hulpvraag.json"), file("Klaas_intake_vragenlijst.json"));
+        return Prompt1TestFiles.intakeFiles(intake);
+    }
+
+    /** The model calls of Jan's run without corrections: A1, A2, A2v when he called it, A3 and one C per A3 candidate. */
+    private int callsOfJansRun() throws Exception {
+        int candidates = Prompt1Tsv.rows(Files.readString(replay.resolve("a3_candidates.tsv"))).size();
+        return 3 + (Files.exists(replay.resolve("prompts/antwoord_A2v.txt")) ? 1 : 0) + candidates;
     }
 
     @Test
@@ -122,10 +138,11 @@ class Prompt1TurnRunServiceReplayTest {
 
         assertNull(result.getError(), result.getError());
         assertEquals("valid", result.getResult().path("run_status").asText());
-        assertEquals("22.7", result.getPrimaryIeRef());
+        assertEquals(new ObjectMapper().readTree(Files.readString(replay.resolve("output_controle.json"))).path("a1").path("primary_ie")
+                .path("ie_ref").asText(), result.getPrimaryIeRef(), "the primary IE of Jan's run");
         assertFalse(labels.contains("B") || labels.contains("D"), "turns B and D make no model call (v04z, v06)");
-        assertEquals(13, labels.size(), "A1, A2, A3, 10 × C, without corrections");
-        assertEquals(13, result.getCalls().size());
+        assertEquals(callsOfJansRun(), labels.size(), "A1, A2, A2v, A3 and one C per candidate, without corrections");
+        assertEquals(callsOfJansRun(), result.getCalls().size());
 
         List<String> compared = new ArrayList<>();
         try (var list = Files.list(replay)) {
@@ -156,7 +173,7 @@ class Prompt1TurnRunServiceReplayTest {
         // the R4 lookup (Step 4) is a section read, labelled by Jan's index as "source=… section^=… start=0" and by
         // ours as "section=…": the same read of the same table, so the label is compared as "R4 lookup"
         java.util.function.Function<String, List<String>> reads = log -> Prompt1Tsv.rows(log).stream()
-                .map(row -> row.get("step") + " " + (row.get("query").contains(Prompt1SourcePackageService.R4_LOOKUP_KEY.substring("R4:".length()))
+                .map(row -> row.get("step") + " " + (row.get("query").contains(Prompt1SourcePackageService.R4_LOOKUP_PREFIX.substring("R4:".length()))
                         ? "R4 lookup" : row.get("query"))).toList();
         List<String> janReads = reads.apply(Files.readString(replay.resolve("retrieval_log.tsv")));
         List<String> ourReads = reads.apply(runFiles.require(run, "retrieval_log.tsv"));
@@ -188,8 +205,9 @@ class Prompt1TurnRunServiceReplayTest {
         assertNull(result.getError(), result.getError());
         assertTrue(labels.contains("A3 correction 1"));
         // the Responses API does not carry instructions over from the previous response: the SM cut is sent again
-        assertEquals(Files.readString(replay.resolve("prompts/A3.sm.txt")), correctionInstructions.get("A3 correction 1"));
-        assertEquals(14, labels.size(), "13 calls and one correction");
+        assertEquals(Prompt1TurnSystemMessage.forTurn(release.systemMessage(), "A3", release.config()),
+                correctionInstructions.get("A3 correction 1"), "the same SM cut as the first A3 call");
+        assertEquals(callsOfJansRun() + 1, labels.size(), "the run's calls and one correction");
         assertTrue(runFiles.has("run2", "prompts/antwoord_A3_poging1.txt"), "the refused answer is kept");
         assertTrue(result.getNotes().stream().anyMatch(note -> note.startsWith("A3: correction 1 gave a1_selection.tsv")));
     }
@@ -220,7 +238,7 @@ class Prompt1TurnRunServiceReplayTest {
         assertEquals("valid", result.getResult().path("run_status").asText());
         assertTrue(labels.contains("A2 repair 1"));
         assertFalse(labels.contains("A2 correction 1"), "no full correction needed");
-        assertEquals(14, labels.size(), "13 calls and one repair");
+        assertEquals(callsOfJansRun() + 1, labels.size(), "the run's calls and one repair");
         assertTrue(repairPrompts.get(0).startsWith("DAISY PROMPT 1 — REPAIR OF TURN A2 (PRELOAD)"));
         assertTrue(repairPrompts.get(0).contains("ie_ftf_cells.tsv: ie_ref, ftf_id, element_id"));
         assertTrue(result.getNotes().contains("A2: repair applied: ie_ftf_cells.tsv: 0 gewijzigd, 1 toegevoegd, 0 verwijderd"));
@@ -301,7 +319,8 @@ class Prompt1TurnRunServiceReplayTest {
 
     @Test
     void anAnswerStillRefusedAfterTheLastTryStopsTheRun() throws Exception {
-        String broken = "```a1_selection.tsv\nstep\tie_ref\tfinding\n7.2D\t22.7\tprimary\n```";
+        // a broken header in a1_selection.tsv and no a1_object.tsv rows: refused on every try
+        String broken = "```a1_selection.tsv\nstep\tie_ref\tfinding\n7.2D\t22.7\tprimary\n```\n```a1_object.tsv\nftf_id\tie_ref\trole\tbasis\n```";
         List<String> labels = new CopyOnWriteArrayList<>();
         Prompt1TurnRunService.Model alwaysBroken = (turn, label, instructions, input, previous) -> {
             if (turn.equals("A3")) {
@@ -314,7 +333,8 @@ class Prompt1TurnRunServiceReplayTest {
         Prompt1ExperimentResult result = service.run("run3", klaas(), release, alwaysBroken);
 
         assertNotNull(result.getError());
-        assertTrue(result.getError().startsWith("Turn A3: answer refused after 3 tries: a1_selection.tsv: header differs"),
+        // Jan's order: Step 5 by the backend reads a1_object.tsv (v09l) before the header check
+        assertTrue(result.getError().startsWith("Turn A3: answer refused after 3 tries: a1_object.tsv (SM 7.3): no row for"),
                 result.getError());
         assertTrue(labels.containsAll(List.of("A3", "A3 correction 1", "A3 correction 2")));
         assertFalse(runFiles.has("run3", "a3_evidence_basis.tsv"), "the run stopped before B");
@@ -360,8 +380,9 @@ class Prompt1TurnRunServiceReplayTest {
 
     @Test
     void effortPlanPerTurn() {
-        assertEquals(Map.of("A1", "high", "A2", "high", "A3", "medium", "B", "medium", "C", "medium", "D", "medium"),
-                Prompt1TurnRunService.effortPlan("A1=high,A2=high,rest=medium"));
+        assertEquals(Map.of("A1", "high", "A2", "medium", "A2v", "medium", "A3", "medium", "B", "medium", "C", "medium", "D", "medium"),
+                Prompt1TurnRunService.effortPlan("A1=high,A2=medium,rest=medium"), "A2v follows A2 (v09j)");
+        assertEquals("low", Prompt1TurnRunService.effortPlan("A1=high,A2=high,A2v=low,rest=medium").get("A2v"));
         assertEquals("xhigh", Prompt1TurnRunService.effortPlan("xhigh").get("C"));
         assertThrows(IllegalArgumentException.class, () -> Prompt1TurnRunService.effortPlan("E=high"));
     }
