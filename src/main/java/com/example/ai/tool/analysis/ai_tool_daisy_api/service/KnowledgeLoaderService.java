@@ -102,6 +102,12 @@ public class KnowledgeLoaderService {
         return conflicts;
     }
 
+    /** The source hash (SHA-256 of the file) of a loaded document version; empty when that version is not loaded. */
+    public Optional<String> loadedSourceHash(String documentCode, String version) {
+        return documentRepository.findByDocumentCodeAndVersion(documentCode, version)
+                .map(loaded -> loaded.getSourceHash());
+    }
+
     private KnowledgeLoadReport loadDocuments(String source, List<DoclingChunkReader.SourceDocument> documents,
                                               boolean force) {
         log.info("Loading {} knowledge document(s) from {}", documents.size(), source);

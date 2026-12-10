@@ -43,7 +43,10 @@ import static com.example.ai.tool.analysis.ai_tool_daisy_api.service.Prompt1Rele
  * Upload checks everything in memory first; a package that fails a check is refused and nothing is stored.
  * A package that passes becomes a DRAFT (its reference documents are loaded into the knowledge tables).
  * Activating a release retires the one active before it; rolling back is activating an older one.
- * Only Prompt 1 releases for now (there is no plan yet for Prompts 2 and 3; the tables are per prompt).
+ * Prompt 1 and Prompt 2 releases are stored (the tables are per prompt). A Prompt 2 package lists its system
+ * message, answer contracts, three schemas and its documents (role {@code document}, e.g.
+ * {@code 14_HMA_interpretation_v3.11.md}); its documents are kept whole in the release, not in the knowledge
+ * tables, and those it shares with Prompt 1 (05, 06, 07, R3) must be the versions already loaded there.
  * File contents are never logged and never returned.
  */
 @Slf4j
@@ -55,7 +58,8 @@ public class ReleaseStoreService {
     static final long MAX_UNZIPPED_BYTES = 200L * 1024 * 1024;
     private static final Pattern PROMPT_CODE = Pattern.compile("^P\\d{1,2}$");
     private static final Pattern RELEASE_NAME = Pattern.compile("^[A-Za-z0-9._-]{1,64}$");
-    private static final Set<String> ROLES = Set.of(SYSTEM_MESSAGE, DOC18, SCHEMA, B2_MATRIX, TURN_CONFIG, REFERENCE);
+    private static final Set<String> PROMPT1_ROLES = Set.of(SYSTEM_MESSAGE, DOC18, SCHEMA, B2_MATRIX, TURN_CONFIG, REFERENCE);
+    private static final Map<String, Set<String>> ROLES = Map.of(PROMPT, PROMPT1_ROLES, Prompt2Release.PROMPT, Prompt2Release.ROLES);
     private static final ObjectMapper STRICT = new ObjectMapper()
             .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, true);
 
@@ -74,8 +78,11 @@ public class ReleaseStoreService {
         }
     }
 
-    /** What the Prompt 1 checks found, to store when every check passed. */
-    private record Prompt1Upload(List<DoclingChunkReader.SourceDocument> documents, Map<String, String> versions) {
+    /**
+     * What the prompt checks found, to store when every check passed: the documents to load into the knowledge
+     * tables (none for Prompt 2) and the document versions of the release.
+     */
+    private record Upload(List<DoclingChunkReader.SourceDocument> documents, Map<String, String> versions) {
     }
 
     private final PromptReleaseRepository releaseRepository;
@@ -130,13 +137,16 @@ public class ReleaseStoreService {
         checks.add(new Check("release name is new", existing.isEmpty(), existing.isEmpty() ? name
                 : name + " was already uploaded (" + existing.get().getStatus() + "); give a new release a new name"));
         Map<String, DoclingChunkReader.SourceDocument> parsed = new HashMap<>();  // each reference document parsed once
-        List<FileInfo> files = checkListedFiles(listed, entries, checks, parsed);
+        List<FileInfo> files = checkListedFiles(prompt, listed, entries, checks, parsed);
 
-        Prompt1Upload prompt1 = null;
+        Upload upload;
         if (PROMPT.equals(prompt)) {
-            prompt1 = checkPrompt1(name, listed, entries, parsed, checks);
+            upload = checkPrompt1(name, listed, entries, parsed, checks);
+        } else if (Prompt2Release.PROMPT.equals(prompt)) {
+            upload = checkPrompt2(name, listed, entries, files, checks);
         } else {
-            checks.add(new Check("supported prompt", false, "only Prompt 1 (P1) releases are stored for now"));
+            checks.add(new Check("supported prompt", false, "only Prompt 1 (P1) and Prompt 2 (P2) releases are stored"));
+            upload = new Upload(List.of(), null);
         }
 
         boolean passed = checks.stream().allMatch(check -> check.ok());
@@ -145,7 +155,7 @@ public class ReleaseStoreService {
             log.warn("Release upload {} {} refused: {} of {} checks failed", prompt, name,
                     checks.stream().filter(check -> !check.ok()).count(), checks.size());
             return new ReleaseReport(null, prompt, name, "REJECTED", false, null, null, changes,
-                    prompt1 == null ? null : prompt1.versions(), checks, files);
+                    upload.versions(), checks, files);
         }
 
         PromptReleaseEntity release = PromptReleaseEntity.builder()
@@ -154,7 +164,7 @@ public class ReleaseStoreService {
                 .name(name)
                 .status(Status.DRAFT)
                 .manifest(new String(manifestBytes, StandardCharsets.UTF_8))
-                .documentVersions(prompt1 == null ? null : toJson(prompt1.versions()))
+                .documentVersions(toJson(upload.versions()))
                 .checkReport(toJson(checks))
                 .packageHash(Hashes.sha256(zip))
                 .createdAt(LocalDateTime.now())
@@ -175,17 +185,21 @@ public class ReleaseStoreService {
                     .content(reference ? null : new String(bytes, StandardCharsets.UTF_8))
                     .build());
         }
-        if (prompt1 != null) {
-            knowledgeLoader.loadReleaseDocuments(name, prompt1.documents());
+        if (!upload.documents().isEmpty()) {
+            knowledgeLoader.loadReleaseDocuments(name, upload.documents());
             sourcePackageService.clearSnapshot();
         }
         log.info("Release {} {} stored as DRAFT: {} file(s)", prompt, name, listed.size());
         return report(release, true);
     }
 
-    /** Every listed file is in the zip, once, with a known role; every file in the zip is listed. */
-    private List<FileInfo> checkListedFiles(List<ManifestFile> listed, Map<String, byte[]> entries, List<Check> checks,
-                                            Map<String, DoclingChunkReader.SourceDocument> parsed) {
+    /**
+     * Every listed file is in the zip, once, with a role of its prompt; every file in the zip is listed. A document's
+     * code and version come from its file name, and the manifest, when it gives them, must agree.
+     */
+    private List<FileInfo> checkListedFiles(String prompt, List<ManifestFile> listed, Map<String, byte[]> entries,
+                                            List<Check> checks, Map<String, DoclingChunkReader.SourceDocument> parsed) {
+        Set<String> roles = ROLES.getOrDefault(prompt, Set.of());
         List<String> problems = new ArrayList<>();
         Set<String> seen = new HashSet<>();
         List<FileInfo> files = new ArrayList<>();
@@ -197,8 +211,8 @@ public class ReleaseStoreService {
             if (!seen.add(file.file())) {
                 problems.add(file.file() + " is listed twice");
             }
-            if (!ROLES.contains(file.role())) {
-                problems.add(file.file() + ": unknown role '" + file.role() + "' (expected one of " + new TreeSet<>(ROLES) + ")");
+            if (!roles.isEmpty() && !roles.contains(file.role())) {
+                problems.add(file.file() + ": unknown role '" + file.role() + "' (expected one of " + new TreeSet<>(roles) + ")");
             }
             byte[] bytes = entries.get(file.file());
             if (bytes == null) {
@@ -207,16 +221,21 @@ public class ReleaseStoreService {
             }
             String code = file.code();
             String version = file.version();
-            if (REFERENCE.equals(file.role()) && MarkdownSourceReader.isReferenceDocument(file.file())) {
+            Prompt2Release.DocumentName named = null;
+            if (PROMPT.equals(prompt) && REFERENCE.equals(file.role()) && MarkdownSourceReader.isReferenceDocument(file.file())) {
                 DoclingChunkReader.SourceDocument document = markdownReader.read(file.file(), bytes);
                 parsed.put(file.file(), document);
-                if (code != null && !code.equals(document.documentCode())
-                        || version != null && !version.equalsIgnoreCase(document.version())) {
+                named = new Prompt2Release.DocumentName(document.documentCode(), document.version());
+            } else if (Prompt2Release.PROMPT.equals(prompt) && Prompt2Release.DOCUMENT.equals(file.role())) {
+                named = Prompt2Release.documentName(file.file()).orElse(null);
+            }
+            if (named != null) {
+                if (code != null && !code.equals(named.code()) || version != null && !version.equalsIgnoreCase(named.version())) {
                     problems.add(file.file() + ": manifest says " + code + " " + version + ", the file name says "
-                            + document.documentCode() + " " + document.version());
+                            + named.code() + " " + named.version());
                 }
-                code = document.documentCode();
-                version = document.version();
+                code = named.code();
+                version = named.version();
             }
             files.add(new FileInfo(file.file(), file.role(), code, version, Hashes.sha256(bytes), bytes.length));
         }
@@ -234,7 +253,7 @@ public class ReleaseStoreService {
      * can be read; the system message can be cut for every turn; doc 18 has every heading; every reference
      * document has the keys Prompt 1 looks up; and no document version is already loaded with other content.
      */
-    private Prompt1Upload checkPrompt1(String name, List<ManifestFile> listed, Map<String, byte[]> entries,
+    private Upload checkPrompt1(String name, List<ManifestFile> listed, Map<String, byte[]> entries,
                                        Map<String, DoclingChunkReader.SourceDocument> parsed,
                                        List<Check> checks) {
         Map<String, ManifestFile> byRole = new HashMap<>();
@@ -266,7 +285,7 @@ public class ReleaseStoreService {
         checks.add(new Check("Prompt 1 files", problems.isEmpty(), problems.isEmpty()
                 ? FILE_ROLES.size() + " prompt files, reference documents " + versions : String.join("; ", problems)));
         if (!problems.isEmpty()) {
-            return new Prompt1Upload(documents, versions);
+            return new Upload(documents, versions);
         }
 
         Prompt1Release release = null;
@@ -325,7 +344,50 @@ public class ReleaseStoreService {
         checks.add(new Check("document versions are new or unchanged", conflicts.isEmpty(), conflicts.isEmpty()
                 ? "no conflict with the knowledge tables"
                 : "already loaded with other content (a changed document needs a new version): " + conflicts));
-        return new Prompt1Upload(documents, versions);
+        return new Upload(documents, versions);
+    }
+
+    /**
+     * The Prompt 2 checks: the files can be read (one system message with every part once, one answer contract per
+     * step, the three schemas, one document per code); the formats refuse an empty answer; the documents have the
+     * keys Jan's steps look up; and the documents shared with Prompt 1 are the versions in the knowledge tables,
+     * with the same content.
+     */
+    private Upload checkPrompt2(String name, List<ManifestFile> listed, Map<String, byte[]> entries,
+                                List<FileInfo> files, List<Check> checks) {
+        List<Prompt2Release.FileText> texts = listed.stream()
+                .filter(file -> file != null && file.file() != null && entries.containsKey(file.file())
+                        && Prompt2Release.ROLES.contains(file.role()))
+                .map(file -> new Prompt2Release.FileText(file.role(), file.file(), text(entries, file)))
+                .toList();
+        Prompt2Release release;
+        try {
+            release = Prompt2Release.of(null, name, texts);
+        } catch (IllegalArgumentException e) {
+            checks.add(new Check("Prompt 2 files", false, e.getMessage()));
+            return new Upload(List.of(), null);
+        }
+        checks.add(new Check("Prompt 2 files", true, release.parts().size() + " system message parts, "
+                + release.answerContracts().size() + " answer contracts, 3 schemas, documents " + release.documentVersions()));
+        checks.addAll(Prompt2Release.checks(release));
+
+        List<String> differ = new ArrayList<>();
+        for (String code : Prompt2Release.SHARED_CODES) {
+            String version = release.documentVersions().get(code);
+            String hash = files.stream()
+                    .filter(file -> Prompt2Release.DOCUMENT.equals(file.role()) && code.equals(file.documentCode()))
+                    .map(file -> file.sha256()).findFirst().orElseThrow();
+            Optional<String> loaded = knowledgeLoader.loadedSourceHash(code, version);
+            if (loaded.isEmpty()) {
+                differ.add(code + " " + version + " is not loaded (upload it with a Prompt 1 release first)");
+            } else if (!loaded.get().equals(hash)) {
+                differ.add(code + " " + version + " has other content than the loaded one");
+            }
+        }
+        checks.add(new Check("shared documents are the ones Prompt 1 uses", differ.isEmpty(), differ.isEmpty()
+                ? String.join(", ", Prompt2Release.SHARED_CODES) + " as loaded in the knowledge tables"
+                : String.join("; ", differ)));
+        return new Upload(List.of(), release.documentVersions());
     }
 
     /** Makes a release the ACTIVE one of its prompt; the release active before it is RETIRED. */

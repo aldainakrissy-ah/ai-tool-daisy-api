@@ -119,14 +119,114 @@ class ReleaseStoreServiceTest {
     }
 
     @Test
-    void onlyPrompt1ReleasesAreStored() throws Exception {
+    void onlyPrompt1AndPrompt2ReleasesAreStored() throws Exception {
         ReleaseReport other = store.upload(zip(Map.of("manifest.json",
-                utf8("{\"prompt\":\"P2\",\"release\":\"P2-v4\",\"files\":[]}"))));
+                utf8("{\"prompt\":\"P3\",\"release\":\"P3-v1\",\"files\":[]}"))));
 
         assertFalse(other.passed());
         assertEquals("REJECTED", other.status());
         assertTrue(other.checks().stream().anyMatch(c -> !c.ok() && c.name().equals("supported prompt")));
         assertTrue(releases.isEmpty());
+    }
+
+    /** The shared documents of a Prompt 2 package, as a Prompt 1 release loaded them into the knowledge tables. */
+    private void sharedDocumentsLoaded(Map<String, byte[]> entries) {
+        entries.forEach((file, bytes) -> Prompt2Release.documentName(file)
+                .filter(name -> Prompt2Release.SHARED_CODES.contains(name.code()))
+                .ifPresent(name -> when(knowledgeLoader.loadedSourceHash(name.code(), name.version()))
+                        .thenReturn(Optional.of(Hashes.sha256(bytes)))));
+    }
+
+    @Test
+    void aPrompt2ReleaseIsStoredWithItsDocumentsWholeAndRunsReadItBack() throws Exception {
+        String activeP1 = stored("P1-v0.157", Status.ACTIVE);
+        Map<String, byte[]> entries = Prompt2TestFiles.zipEntries("P2-test", Prompt2TestFiles.files());
+        sharedDocumentsLoaded(entries);
+
+        ReleaseReport report = store.upload(zip(entries));
+
+        assertTrue(report.passed(), () -> report.checks().stream().filter(c -> !c.ok()).toList().toString());
+        assertEquals("DRAFT", report.status());
+        assertEquals(Map.of("05", "v6", "06", "v12", "07", "v9", "14", "v3.11", "15", "v2.6", "17", "v4",
+                "23", "v1.8", "R3", "v07"), report.documentVersions());
+        assertEquals(1 + 6 + 3 + 8, report.files().size());
+        assertTrue(report.files().stream().filter(f -> f.role().equals("document")).allMatch(f -> f.documentCode() != null));
+        assertTrue(files.stream().allMatch(f -> f.getContent() != null), "Prompt 2 keeps every file whole, documents too");
+        verify(knowledgeLoader, never()).loadReleaseDocuments(anyString(), anyList());
+        verify(sourcePackageService, never()).clearSnapshot();
+
+        Prompt2ReleaseService releaseService = new Prompt2ReleaseService(releaseRepository, fileRepository);
+        assertThrows(Prompt2NotReadyException.class, () -> releaseService.current(), "a draft is not active");
+        store.activate(report.id());
+        assertEquals(Status.ACTIVE, releases.get(activeP1).getStatus(), "activating Prompt 2 leaves Prompt 1 active");
+        Prompt2Release release = releaseService.current();
+        assertEquals("P2-test", release.name());
+        assertEquals(Prompt2Release.of(null, "P2-test", Prompt2TestFiles.texts(Prompt2TestFiles.files())).parts(), release.parts());
+        assertEquals(report.documentVersions(), release.documentVersions());
+        assertSame(release, releaseService.byId(report.id()), "a stored release is read once");
+        assertThrows(IllegalArgumentException.class, () -> releaseService.byId(activeP1), "a Prompt 1 release is not one");
+    }
+
+    @Test
+    void aPrompt2ReleaseWhoseSharedDocumentsAreNotPrompt1sIsRefused() throws Exception {
+        Map<String, byte[]> entries = Prompt2TestFiles.zipEntries("P2-test", Prompt2TestFiles.files());
+        sharedDocumentsLoaded(entries);
+        when(knowledgeLoader.loadedSourceHash("07", "v9")).thenReturn(Optional.of("another hash"));
+        when(knowledgeLoader.loadedSourceHash("R3", "v07")).thenReturn(Optional.empty());
+
+        ReleaseReport report = store.upload(zip(entries));
+
+        assertFalse(report.passed());
+        String detail = report.checks().stream().filter(c -> c.name().equals("shared documents are the ones Prompt 1 uses"))
+                .findFirst().orElseThrow().detail();
+        assertTrue(detail.contains("07 v9 has other content") && detail.contains("R3 v07 is not loaded"), detail);
+        assertTrue(releases.isEmpty());
+        assertTrue(files.isEmpty());
+    }
+
+    @Test
+    void aPrompt2PackageThatCannotBeReadIsRefused() throws Exception {
+        Map<String, String[]> packageFiles = Prompt2TestFiles.files();
+        packageFiles.put(Prompt2TestFiles.SM, new String[]{"system_message",
+                Prompt2TestFiles.systemMessage(Prompt2Release.PARTS.subList(0, 6))});
+        packageFiles.put("turns.json", new String[]{"turn_config", "{}"});
+        Map<String, byte[]> entries = Prompt2TestFiles.zipEntries("P2-test", packageFiles);
+        sharedDocumentsLoaded(entries);
+
+        ReleaseReport report = store.upload(zip(entries));
+
+        assertFalse(report.passed());
+        String failed = report.checks().stream().filter(c -> !c.ok()).map(c -> c.detail()).toList().toString();
+        assertTrue(failed.contains("part A5 is missing"), failed);
+        assertTrue(failed.contains("turns.json: unknown role 'turn_config'"), "a Prompt 1 role is not a Prompt 2 role: " + failed);
+        assertTrue(releases.isEmpty());
+    }
+
+    @Test
+    void aManifestThatGivesAnotherDocumentVersionThanTheFileNameIsRefused() throws Exception {
+        Map<String, byte[]> entries = Prompt2TestFiles.zipEntries("P2-test", Prompt2TestFiles.files());
+        sharedDocumentsLoaded(entries);
+        entries.put("manifest.json", utf8(new String(entries.get("manifest.json"), StandardCharsets.UTF_8).replace(
+                "{\"file\":\"14_Test_HMA_v3.11.md\",\"role\":\"document\"}",
+                "{\"file\":\"14_Test_HMA_v3.11.md\",\"role\":\"document\",\"version\":\"v3.10\"}")));
+
+        ReleaseReport report = store.upload(zip(entries));
+
+        assertFalse(report.passed());
+        assertTrue(report.checks().stream().anyMatch(c -> !c.ok() && c.detail().contains("manifest says null v3.10")),
+                () -> report.checks().toString());
+    }
+
+    /** Jan's Prompt 2 package (p2 v0.47) with the shared documents of P1-v0.157 passes every check. */
+    @Test
+    void jansPrompt2ReleasePassesEveryCheck() throws Exception {
+        Map<String, byte[]> entries = Prompt2TestFiles.zipEntries("P2-v01-p0.47", Prompt2TestFiles.janFiles());
+        sharedDocumentsLoaded(entries);
+
+        ReleaseReport report = store.upload(zip(entries));
+
+        assertTrue(report.passed(), () -> report.checks().stream().filter(c -> !c.ok()).toList().toString());
+        assertEquals(18, report.files().size());
     }
 
     @Test
