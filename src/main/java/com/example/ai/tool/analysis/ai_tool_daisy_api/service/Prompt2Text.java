@@ -76,6 +76,38 @@ public final class Prompt2Text {
         return match.find() ? pyStrip(match.group(1)) : null;
     }
 
+    /**
+     * The doc 07 table row of a questionnaire ({@code doc07_row} in p2_a4a): the first line with at least three
+     * cells of which one is exactly the identifier (cells without spaces and asterisks at their ends), as its
+     * non-empty cells joined by {@code " | "}; null when no row names it.
+     */
+    public static String doc07Row(String doc07, String identifier) {
+        for (String line : doc07.split("\n", -1)) {
+            String row = strip(pyStrip(line), "|");
+            List<String> cells = new ArrayList<>();
+            for (String cell : row.split("\\|", -1)) {
+                cells.add(strip(cell, " *"));
+            }
+            if (cells.size() >= 3 && cells.contains(identifier)) {
+                return String.join(" | ", cells.stream().filter(cell -> !cell.isEmpty()).toList());
+            }
+        }
+        return null;
+    }
+
+    /** Python's {@code str.strip(chars)}: removes these characters at both ends. */
+    private static String strip(String text, String chars) {
+        int start = 0;
+        int end = text.length();
+        while (start < end && chars.indexOf(text.charAt(start)) >= 0) {
+            start++;
+        }
+        while (end > start && chars.indexOf(text.charAt(end - 1)) >= 0) {
+            end--;
+        }
+        return text.substring(start, end);
+    }
+
     /** Python's {@code str.strip()}: removes whitespace, Unicode spaces included, at both ends. */
     static String pyStrip(String text) {
         int start = 0;

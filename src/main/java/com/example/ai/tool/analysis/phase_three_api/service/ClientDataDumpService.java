@@ -71,6 +71,71 @@ public class ClientDataDumpService {
         return databaseCall("the client data dump", () -> dump(clients));
     }
 
+    /**
+     * A client's latest analyses that the professional may see ({@code professional_viewable}), as the portal stores
+     * them: each one row as JSON text (newest date of analysis, then newest record), null when the client has none.
+     * Iodine is the newest measurement ({@code iodine_test_data}) of the client's iodine tests; for the HRV only the
+     * record and the names of its PDF attachments ({@code attachment}, {@code specialist_report}).
+     */
+    public record Analyses(String hairMinerals, String irCombi, String iodine, String hrv, List<String> hrvAttachments) {
+    }
+
+    /** The tables {@link #findAnalyses} reads; a schema without one of them has no data of that kind. */
+    private static final List<String> ANALYSIS_TABLES = List.of("hair_and_mineral_analyses", "ir_combis",
+            "iodine_tests", "iodine_test_data", "heart_rate_variabilities", "active_storage_attachments");
+
+    /**
+     * The analyses of a client as {@link #findClientsByEmail(String)} returns it: one query for the tables, then one
+     * per kind of analysis. Logs nothing about the client.
+     */
+    @Transactional(readOnly = true)
+    public Analyses findAnalyses(Map<String, Object> client) {
+        return databaseCall("the analyses lookup", () -> analyses(client));
+    }
+
+    private Analyses analyses(Map<String, Object> client) {
+        String schema = String.valueOf(client.get("schema_name"));
+        if (!SCHEMA_NAME.matcher(schema).matches()) {  // it goes into native SQL: only a plain schema name
+            throw new IllegalArgumentException("Not a schema name: " + schema);
+        }
+        long id = ((Number) client.get("id")).longValue();
+        Query tableQuery = entityManager.createNativeQuery("SELECT CAST(table_name AS TEXT) FROM information_schema.tables "
+                + "WHERE table_schema = :schema AND table_name IN (:tables)");
+        tableQuery.setParameter("schema", schema);
+        tableQuery.setParameter("tables", ANALYSIS_TABLES);
+        List<?> tables = tableQuery.getResultList();
+
+        String newest = " AND r.professional_viewable ORDER BY r.date_of_analysis DESC, r.id DESC LIMIT 1";
+        String hma = tables.contains("hair_and_mineral_analyses")
+                ? row("FROM " + schema + ".hair_and_mineral_analyses r WHERE r.client_id = :id" + newest, id) : null;
+        String irCombi = tables.contains("ir_combis")
+                ? row("FROM " + schema + ".ir_combis r WHERE r.client_id = :id" + newest, id) : null;
+        String iodine = tables.contains("iodine_tests") && tables.contains("iodine_test_data")
+                ? row("FROM " + schema + ".iodine_test_data r JOIN " + schema + ".iodine_tests t ON t.id = r.iodine_test_id "
+                        + "WHERE t.client_id = :id AND t.professional_viewable ORDER BY r.date_of_analysis DESC, r.id DESC LIMIT 1", id)
+                : null;
+        String hrv = tables.contains("heart_rate_variabilities")
+                ? row("FROM " + schema + ".heart_rate_variabilities r WHERE r.client_id = :id" + newest, id) : null;
+        List<String> attachments = List.of();
+        if (hrv != null && tables.contains("active_storage_attachments")) {
+            Query query = entityManager.createNativeQuery("SELECT CAST(a.name AS TEXT) FROM " + schema
+                    + ".active_storage_attachments a WHERE a.record_type = 'HeartRateVariability' AND a.record_id = "
+                    + "(SELECT r.id FROM " + schema + ".heart_rate_variabilities r WHERE r.client_id = :id" + newest
+                    + ") ORDER BY a.id");
+            query.setParameter("id", id);
+            attachments = ((List<?>) query.getResultList()).stream().map(name -> String.valueOf(name)).toList();
+        }
+        return new Analyses(hma, irCombi, iodine, hrv, attachments);
+    }
+
+    /** The row {@code r} of a query as JSON text (numbers exact, dates ISO); null when there is none. */
+    private String row(String fromWhere, long clientId) {
+        Query query = entityManager.createNativeQuery("SELECT CAST(row_to_json(r) AS TEXT) " + fromWhere);
+        query.setParameter("id", clientId);
+        List<?> rows = query.getResultList();
+        return rows.isEmpty() ? null : String.valueOf(rows.get(0));
+    }
+
     /** Runs a lookup; a database error becomes one RuntimeException with what failed (no personal data). */
     private static <T> T databaseCall(String what, java.util.function.Supplier<T> call) {
         try {

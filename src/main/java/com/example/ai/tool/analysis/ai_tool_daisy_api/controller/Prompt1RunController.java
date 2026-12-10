@@ -70,7 +70,7 @@ public class Prompt1RunController {
     }
 
     /** The value without surrounding spaces; a 400 (through the global handler) when it is missing. */
-    private static String required(String value, String name) {
+    static String required(String value, String name) {
         String stripped = optional(value);
         if (stripped == null) {
             throw new IllegalArgumentException(name + " is required");
@@ -79,7 +79,7 @@ public class Prompt1RunController {
     }
 
     /** The value without surrounding spaces; null when it is missing or blank. */
-    private static String optional(String value) {
+    static String optional(String value) {
         return value == null || value.isBlank() ? null : value.strip();
     }
 }

@@ -83,6 +83,29 @@ public class Prompt1IntakeBuilder {
         QuestionnaireDto questionnaire = questionnaireService.getQuestionnaireById(INTAKE_ID)
                 .orElseThrow(() -> new Prompt1NotReadyException("The questionnaire " + INTAKE_ID + " is not on this server.", null));
 
+        PortalClient client = portalClient(email, clientName);
+        ObjectNode personal = personalDocument(formattingService.formatClientData(
+                dumpService.getClientDataDump(List.of(client.row()))), client.name());
+        ObjectNode intake = intakeDocument(questionnaire, response);
+        log.info("Prompt 1 client files built: intake response {} with {} saved answer(s), personal data with {} part(s)",
+                response.getId(), response.getQuestionResponses().size(), personal.path("structured_data").size());
+        return new ClientFiles(List.of(new IntakeFile("personal_data.json", bytes(personal)),
+                new IntakeFile("intake_questionnaire.json", bytes(intake))), client.name());
+    }
+
+    /** The one portal client of an email ({@code clients} row with its schema) and the name its results go under. */
+    public record PortalClient(Map<String, Object> row, String name) {
+    }
+
+    /**
+     * The portal client with this email (two queries), checked: exactly one, with a name, and the same name as
+     * clientName when that is given (the app's client ID is not the portal's, so the name tells whether the email is
+     * this client's).
+     *
+     * @throws Prompt1ClientDataException 404 when no portal client has this email; 409 when it matches more than one,
+     *                                    or a client with another name, or a client without a name
+     */
+    public PortalClient portalClient(String email, String clientName) {
         List<Map<String, Object>> clients = dumpService.findClientsByEmail(email);
         if (clients.isEmpty()) {
             throw new Prompt1ClientDataException(HttpStatus.NOT_FOUND, "No portal client has this email.");
@@ -96,18 +119,11 @@ public class Prompt1IntakeBuilder {
         if (name.isBlank()) {
             throw new Prompt1ClientDataException(HttpStatus.CONFLICT, "The portal client has no name to save the result under.");
         }
-        // the app's client ID is not the portal's, so the name tells whether the email is this client's
         if (!sameName(portalName, name)) {
             throw new Prompt1ClientDataException(HttpStatus.CONFLICT,
                     "The email belongs to a portal client with another name than clientName.");
         }
-        ObjectNode personal = personalDocument(formattingService.formatClientData(dumpService.getClientDataDump(clients)),
-                name);
-        ObjectNode intake = intakeDocument(questionnaire, response);
-        log.info("Prompt 1 client files built: intake response {} with {} saved answer(s), personal data with {} part(s)",
-                response.getId(), response.getQuestionResponses().size(), personal.path("structured_data").size());
-        return new ClientFiles(List.of(new IntakeFile("personal_data.json", bytes(personal)),
-                new IntakeFile("intake_questionnaire.json", bytes(intake))), name);
+        return new PortalClient(clients.get(0), name);
     }
 
     /** Jan's intake form from the questionnaire definition and one saved response. */

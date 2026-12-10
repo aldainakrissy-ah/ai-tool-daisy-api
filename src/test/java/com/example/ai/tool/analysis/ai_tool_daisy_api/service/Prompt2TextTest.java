@@ -54,4 +54,13 @@ class Prompt2TextTest {
         assertNull(Prompt2Text.docKey("KEY: 14:1|no space before the bar\n", "14:1"));
         assertEquals("", Prompt2Text.docKey("KEY: 14:1 | empty\nKEY: 14:2 | x\n", "14:1"));
     }
+
+    @Test
+    void aDoc07RowIsFoundByAWholeCellAsJanDoes() {
+        String doc07 = "intro phq9 text\n| A | phq9 |\n|  **PHQ-9** | **phq9** |  | stemming |\n| x | phq9 | later |\n";
+        assertEquals("PHQ-9 | phq9 | stemming", Prompt2Text.doc07Row(doc07, "phq9"),
+                "three cells needed, asterisks and empty cells left out, the first row wins");
+        assertNull(Prompt2Text.doc07Row(doc07, "phq"), "only a whole cell");
+        assertNull(Prompt2Text.doc07Row(doc07, "intro phq9 text"), "a line without bars is one cell");
+    }
 }
