@@ -23,7 +23,7 @@ import java.util.Map;
 @Slf4j
 @Order(Ordered.HIGHEST_PRECEDENCE)
 @ControllerAdvice(assignableTypes = {Prompt1ExperimentController.class, Prompt1RunController.class,
-        Prompt2ClientInputController.class})
+        Prompt2ClientInputController.class, Prompt2RunController.class})
 public class Prompt1ExceptionHandler {
 
     @ExceptionHandler({Prompt1NotReadyException.class, Prompt2NotReadyException.class,

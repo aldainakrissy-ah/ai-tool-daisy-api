@@ -50,6 +50,7 @@ class Prompt2ReleaseTest {
         Map<String, String[]> files = Prompt2TestFiles.files();
         files.remove(Prompt2TestFiles.SM);
         files.remove("A5_answer_contract.json");
+        files.remove(Prompt2TestFiles.TEXTS);
         files.remove("14_Test_HMA_v3.11.md");
         files.put("08_Extra_v1.md", new String[]{Prompt2Release.DOCUMENT, "x"});
         files.put("notes.md", new String[]{Prompt2Release.DOCUMENT, "x"});
@@ -59,7 +60,7 @@ class Prompt2ReleaseTest {
 
         String problem = problem(files);
 
-        for (String expected : List.of("no system_message file", "more than one schema file", "no answer contract A5",
+        for (String expected : List.of("no system_message file", "no texts file", "more than one schema file", "no answer contract A5",
                 "A6_answer_contract.json: not named like", "no document 14", "08_Extra_v1.md: document 08 is not read",
                 "notes.md: not named like", "more than one document 15")) {
             assertTrue(problem.contains(expected), expected + " in: " + problem);

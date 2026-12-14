@@ -77,6 +77,38 @@ public final class Prompt2Text {
     }
 
     /**
+     * The {@code doc_key} of p2_a4b and p2_a4c: the first {@code KEY: <key>} anywhere (followed by whitespace or
+     * {@code |}), its text from the next line up to the next line that starts with {@code KEY: } (or the end),
+     * stripped; null when the key is not in the document (Jan's code stops there).
+     */
+    static String docKeyAnywhere(String document, String key) {
+        Matcher match = Pattern.compile("KEY: " + Pattern.quote(key) + "(?=[\\s|])[^\\n]*\\n(.*?)(?=\\nKEY: |\\z)",
+                Pattern.DOTALL | Pattern.UNICODE_CHARACTER_CLASS).matcher(document);
+        return match.find() ? pyStrip(match.group(1)) : null;
+    }
+
+    /** {@code len(text.split())}: the number of words between runs of whitespace. */
+    static int pyWordCount(String text) {
+        return pySplit(text).size();
+    }
+
+    /** Python's {@code str.split()}: the words between runs of whitespace, Unicode spaces included. */
+    static List<String> pySplit(String text) {
+        List<String> words = new ArrayList<>();
+        int start = -1;
+        for (int i = 0; i <= text.length(); i++) {
+            boolean space = i == text.length() || isPySpace(text.charAt(i));
+            if (space && start >= 0) {
+                words.add(text.substring(start, i));
+                start = -1;
+            } else if (!space && start < 0) {
+                start = i;
+            }
+        }
+        return words;
+    }
+
+    /**
      * The doc 07 table row of a questionnaire ({@code doc07_row} in p2_a4a): the first line with at least three
      * cells of which one is exactly the identifier (cells without spaces and asterisks at their ends), as its
      * non-empty cells joined by {@code " | "}; null when no row names it.
@@ -96,7 +128,7 @@ public final class Prompt2Text {
     }
 
     /** Python's {@code str.strip(chars)}: removes these characters at both ends. */
-    private static String strip(String text, String chars) {
+    static String strip(String text, String chars) {
         int start = 0;
         int end = text.length();
         while (start < end && chars.indexOf(text.charAt(start)) >= 0) {
@@ -106,6 +138,34 @@ public final class Prompt2Text {
             end--;
         }
         return text.substring(start, end);
+    }
+
+    /** Python's {@code str.lstrip(chars)}: removes these characters at the start. */
+    static String lstrip(String text, String chars) {
+        int start = 0;
+        while (start < text.length() && chars.indexOf(text.charAt(start)) >= 0) {
+            start++;
+        }
+        return text.substring(start);
+    }
+
+    /** Python's {@code str.rstrip(chars)}: removes these characters at the end. */
+    static String rstrip(String text, String chars) {
+        int end = text.length();
+        while (end > 0 && chars.indexOf(text.charAt(end - 1)) >= 0) {
+            end--;
+        }
+        return text.substring(0, end);
+    }
+
+    /** Python's {@code (text.split() or [""])[0]}: the first word, "" when there is none. */
+    static String pyFirstWord(String text) {
+        String s = pyStrip(text);
+        int end = 0;
+        while (end < s.length() && !isPySpace(s.charAt(end))) {
+            end++;
+        }
+        return s.substring(0, end);
     }
 
     /** Python's {@code str.strip()}: removes whitespace, Unicode spaces included, at both ends. */
@@ -119,6 +179,15 @@ public final class Prompt2Text {
             end--;
         }
         return text.substring(start, end);
+    }
+
+    /** Python's {@code str.rstrip()}: removes whitespace, Unicode spaces included, at the end. */
+    static String pyRstrip(String text) {
+        int end = text.length();
+        while (end > 0 && isPySpace(text.charAt(end - 1))) {
+            end--;
+        }
+        return text.substring(0, end);
     }
 
     private static boolean isPySpace(char c) {

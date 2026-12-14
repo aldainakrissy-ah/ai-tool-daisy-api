@@ -106,7 +106,7 @@ final class Prompt1A1Repairs {
         List<String> out = new ArrayList<>(List.of(lines.get(0)));
         List<String> duplicates = new ArrayList<>();
         for (String line : lines.subList(1, lines.size())) {
-            Map<String, String> row = zip(head, line);
+            Map<String, String> row = Prompt1Tsv.zip(head, line);
             String direction = row.get("direction_id");
             String meaning = row.get("meaning_id");
             if (direction == null || meaning == null) {
@@ -192,7 +192,7 @@ final class Prompt1A1Repairs {
             if (cells.length != head.size()) {
                 continue;
             }
-            String value = valueOf.apply(zip(head, lines.get(n)));
+            String value = valueOf.apply(Prompt1Tsv.zip(head, lines.get(n)));
             if (value != null && !value.equals(cells[i])) {
                 if (!cells[i].strip().isEmpty() && !Prompt1Tsv.EMPTY.equals(cells[i].strip())) {
                     changed.add(cells[0]);
@@ -382,7 +382,7 @@ final class Prompt1A1Repairs {
             List<String> head = List.of(lines.get(0).split("\t", -1));
             List<String> out = new ArrayList<>(List.of(lines.get(0)));
             for (String line : lines.subList(1, lines.size())) {
-                Map<String, String> row = zip(head, line);
+                Map<String, String> row = Prompt1Tsv.zip(head, line);
                 String direction = row.get("direction_id");
                 if (drop.containsKey(direction) && row.containsKey(target[1])) {
                     List<String> keep = new ArrayList<>();
@@ -482,16 +482,6 @@ final class Prompt1A1Repairs {
         }
         return bestsize + matched(a, alo, besti, b, blo, bestj)
                 + matched(a, besti + bestsize, ahi, b, bestj + bestsize, bhi);
-    }
-
-    /** A line as column → value (Python's {@code dict(zip(head, line.split("\t")))}: missing cells are absent). */
-    private static Map<String, String> zip(List<String> head, String line) {
-        String[] cells = line.split("\t", -1);
-        Map<String, String> row = new LinkedHashMap<>();
-        for (int i = 0; i < head.size() && i < cells.length; i++) {
-            row.put(head.get(i), cells[i]);
-        }
-        return row;
     }
 
     private static String orEmpty(String value) {

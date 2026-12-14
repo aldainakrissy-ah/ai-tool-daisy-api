@@ -57,7 +57,7 @@ class Prompt2ClientInputBuilderTest {
         builder = new Prompt2ClientInputBuilder(releaseService, intakeBuilder, responseService, questionnaireService,
                 dumpService, new ObjectMapper());
         when(releaseService.current()).thenReturn(new Prompt2Release("r1", "P2-test", "sm.md", Map.of(), Map.of(),
-                null, null, null, Map.of("07", DOC07), Map.of("07", "9")));
+                null, null, null, Map.of("07", DOC07), Map.of("07", "9"), Prompt2TestTexts.TEXTS));
         when(intakeBuilder.portalClient("c@example.org", null)).thenReturn(new PortalClient(PORTAL_ROW, "Test Client"));
         when(responseService.getUserResponses("c-1")).thenReturn(responses);
         for (String id : List.of("fss", "phq-9", "myhealth-intake", "HETA-10-GLUC", "HETA-6-CRH")) {

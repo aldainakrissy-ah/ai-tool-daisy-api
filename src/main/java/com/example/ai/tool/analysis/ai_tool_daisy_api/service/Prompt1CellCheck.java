@@ -73,6 +73,12 @@ final class Prompt1CellCheck {
      */
     static List<Cell> decisiveCells(List<String> ies, String coreFilter, String cells, Map<String, Map<String, List<String>>> required,
                                     Set<String> dominant) {
+        return decisiveCells(ies, coreFilter, cells, required, null, dominant);
+    }
+
+    /** @param only the FTFs to look at (a Prompt 2 core run: those new content changed, v08); null = every FTF */
+    static List<Cell> decisiveCells(List<String> ies, String coreFilter, String cells, Map<String, Map<String, List<String>>> required,
+                                    Set<String> only, Set<String> dominant) {
         Map<Cell, String> status = new HashMap<>();
         for (Map<String, String> c : Prompt1Tsv.rows(cells)) {
             status.put(new Cell(c.get("ie_ref"), c.get("ftf_id"), c.get("element_id")), c.getOrDefault("status", "").strip());
@@ -83,7 +89,7 @@ final class Prompt1CellCheck {
         for (Map<String, String> k : Prompt1Tsv.rows(coreFilter)) {
             String ie = k.get("ie_ref");
             String ftf = k.get("ftf_id");
-            if (!"yes".equals(k.getOrDefault("passes", "").strip()) || !required.containsKey(ie)) {
+            if (!"yes".equals(k.getOrDefault("passes", "").strip()) || !required.containsKey(ie) || (only != null && !only.contains(ftf))) {
                 continue;
             }
             List<String> alternatives = new ArrayList<>();
@@ -134,6 +140,11 @@ final class Prompt1CellCheck {
      * @param elemTexts IE → the text of its R5:ELEM key
      */
     static List<Cell> targets(List<String> ies, Map<String, String> files, Map<String, String> elemTexts) {
+        return targets(ies, files, elemTexts, null);
+    }
+
+    /** @param only the FTFs whose cells may be decisive (a Prompt 2 core run: the delta FTFs); null = every FTF */
+    static List<Cell> targets(List<String> ies, Map<String, String> files, Map<String, String> elemTexts, Set<String> only) {
         String written = files.get(FILE);
         if (written != null) {
             List<Cell> previous = stripped(written).stream()
@@ -147,7 +158,7 @@ final class Prompt1CellCheck {
         Prompt1Tsv.rows(core).stream().filter(r -> "yes".equals(r.getOrDefault("passes", "").strip()))
                 .map(r -> r.get("ie_ref")).distinct()
                 .forEach(ie -> required.put(ie, r5Required(elemTexts.get(ie), ie).required()));
-        return decisiveCells(ies, core, files.get("ie_ftf_cells.tsv"), required,
+        return decisiveCells(ies, core, files.get("ie_ftf_cells.tsv"), required, only,
                 new HashSet<>(Prompt1TurnRules.dominantFtfs(files.get("priority.tsv"))));
     }
 

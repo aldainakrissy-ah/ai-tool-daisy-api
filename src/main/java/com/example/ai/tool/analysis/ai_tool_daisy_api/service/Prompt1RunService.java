@@ -93,7 +93,7 @@ public class Prompt1RunService {
                              Prompt1ResultStore resultStore,
                              @Value("${experiment.prompt1.runs.concurrency:2}") int concurrency,
                              @Value("${experiment.prompt1.runs.queue-capacity:50}") int queueCapacity) {
-        this(releaseService, runRepository, objectMapper, turnRunService, resultStore, newExecutor(concurrency, queueCapacity));
+        this(releaseService, runRepository, objectMapper, turnRunService, resultStore, newExecutor("prompt1-run-", concurrency, queueCapacity));
     }
 
     Prompt1RunService(Prompt1ReleaseService releaseService, Prompt1RunRepository runRepository,
@@ -107,11 +107,12 @@ public class Prompt1RunService {
         this.executor = executor;
     }
 
-    private static ThreadPoolExecutor newExecutor(int concurrency, int queueCapacity) {
+    /** A fixed pool of daemon threads named {@code <name>N} with a bounded queue; a full queue rejects the task. */
+    static ThreadPoolExecutor newExecutor(String name, int concurrency, int queueCapacity) {
         AtomicInteger number = new AtomicInteger();
         return new ThreadPoolExecutor(concurrency, concurrency, 0L, TimeUnit.MILLISECONDS,
                 new ArrayBlockingQueue<>(queueCapacity), task -> {
-                    Thread thread = new Thread(task, "prompt1-run-" + number.incrementAndGet());
+                    Thread thread = new Thread(task, name + number.incrementAndGet());
                     thread.setDaemon(true);
                     return thread;
                 }, new ThreadPoolExecutor.AbortPolicy());
@@ -205,8 +206,8 @@ public class Prompt1RunService {
                 .releaseId(release.id())
                 .releaseName(release.id() == null ? null : release.name())
                 .systemMessageFile(settings.systemMessageFile())
-                .documentVersions(toJson(versions))
-                .intakeFileNames(toJson(files.stream().map(file -> file.name()).toList()))
+                .documentVersions(RunJson.write(objectMapper, versions))
+                .intakeFileNames(RunJson.write(objectMapper, files.stream().map(file -> file.name()).toList()))
                 .intakeHash(intakeHash(files))
                 .clientId(client.clientId())
                 .clientName(client.clientName())
@@ -270,7 +271,7 @@ public class Prompt1RunService {
         run.setSystemMessageHash(result.getSystemMessageHash());
         run.setSchemaName(result.getSchemaName());
         run.setSchemaHash(result.getSchemaHash());
-        run.setDocumentVersions(toJson(result.getDocumentVersions()));
+        run.setDocumentVersions(RunJson.write(objectMapper, result.getDocumentVersions()));
         run.setPrimaryIeRef(result.getPrimaryIeRef());
         List<CallUsage> calls = result.getCalls();
         CallUsage total = result.getTotal();
@@ -280,16 +281,16 @@ public class Prompt1RunService {
             run.setOutputTokens(total.getOutputTokens());
             run.setEstimatedCostUsd(total.getEstimatedCostUsd());
         }
-        run.setCalls(toJson(calls));
-        run.setNotes(toJson(result.getNotes()));
+        run.setCalls(RunJson.write(objectMapper, calls));
+        run.setNotes(RunJson.write(objectMapper, result.getNotes()));
 
         JsonNode output = result.getResult();
         boolean valid = result.getError() == null && output != null
                 && "valid".equals(output.path("run_status").asText(null));
         if (valid) {
             run.setStatus(Status.VALID);
-            run.setResult(toJson(output));
-            run.setProductionResult(toJson(result.getProductionResult()));
+            run.setResult(RunJson.write(objectMapper, output));
+            run.setProductionResult(RunJson.write(objectMapper, result.getProductionResult()));
             run.setError(null);
         } else {
             run.setStatus(Status.FAILED);
@@ -361,7 +362,7 @@ public class Prompt1RunService {
         return withoutResults(runRepository.findByProfessionalNameOrderByCreatedAtDesc(professionalName, page(limit)));
     }
 
-    private static PageRequest page(int limit) {
+    static PageRequest page(int limit) {
         return PageRequest.of(0, Math.max(1, Math.min(limit, MAX_LIST_LIMIT)));
     }
 
@@ -400,18 +401,18 @@ public class Prompt1RunService {
                 .systemMessageHash(run.getSystemMessageHash())
                 .schemaName(run.getSchemaName())
                 .schemaHash(run.getSchemaHash())
-                .documentVersions(fromJson(run.getDocumentVersions(), new TypeReference<LinkedHashMap<String, String>>() {
+                .documentVersions(RunJson.read(objectMapper, run.getDocumentVersions(), new TypeReference<LinkedHashMap<String, String>>() {
                 }, new LinkedHashMap<>()))
-                .intakeFiles(fromJson(run.getIntakeFileNames(), new TypeReference<List<String>>() {
+                .intakeFiles(RunJson.read(objectMapper, run.getIntakeFileNames(), new TypeReference<List<String>>() {
                 }, new ArrayList<>()))
                 .primaryIeRef(run.getPrimaryIeRef())
                 .inputTokens(run.getInputTokens())
                 .cachedInputTokens(run.getCachedInputTokens())
                 .outputTokens(run.getOutputTokens())
                 .estimatedCostUsd(run.getEstimatedCostUsd())
-                .calls(fromJson(run.getCalls(), new TypeReference<List<CallUsage>>() {
+                .calls(RunJson.read(objectMapper, run.getCalls(), new TypeReference<List<CallUsage>>() {
                 }, new ArrayList<>()))
-                .notes(fromJson(run.getNotes(), new TypeReference<List<String>>() {
+                .notes(RunJson.read(objectMapper, run.getNotes(), new TypeReference<List<String>>() {
                 }, new ArrayList<>()))
                 .error(run.getError())
                 .currentTurn(run.getCurrentTurn())
@@ -436,25 +437,6 @@ public class Prompt1RunService {
         return Hashes.sha256(parts);
     }
 
-    private String toJson(Object value) {
-        try {
-            return value == null ? null : objectMapper.writeValueAsString(value);
-        } catch (JsonProcessingException e) {
-            throw new IllegalStateException("Could not serialise run data: " + e.getOriginalMessage(), e);
-        }
-    }
-
-    private <T> T fromJson(String json, TypeReference<T> type, T fallback) {
-        if (json == null || json.isBlank()) {
-            return fallback;
-        }
-        try {
-            return objectMapper.readValue(json, type);
-        } catch (JsonProcessingException e) {
-            log.warn("Could not read stored run data: {}", e.getOriginalMessage());
-            return fallback;
-        }
-    }
 
     private JsonNode readTree(String json) {
         try {

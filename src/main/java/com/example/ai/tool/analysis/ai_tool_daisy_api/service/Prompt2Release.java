@@ -22,11 +22,12 @@ import java.util.regex.Pattern;
  * @param answerContracts  step (A4a … A5) → the JSON Schema of its answer
  * @param documents        document code → whole text (newlines as Python reads them)
  * @param documentVersions document code → version (from the file name, e.g. v3.11)
+ * @param texts            Jan's fixed wording of the backend steps
  */
 public record Prompt2Release(String id, String name, String systemMessageFile, Map<String, String> parts,
                              Map<String, JsonNode> answerContracts, JsonNode productionSchema, JsonNode debugSchema,
                              JsonNode prompt3Schema, Map<String, String> documents,
-                             Map<String, String> documentVersions) {
+                             Map<String, String> documentVersions, Prompt2Texts texts) {
 
     public static final String PROMPT = "P2";
 
@@ -37,9 +38,10 @@ public record Prompt2Release(String id, String name, String systemMessageFile, M
     public static final String SCHEMA_DEBUG = "schema_debug";
     public static final String SCHEMA_PROMPT3 = "schema_prompt3";
     public static final String DOCUMENT = "document";
+    public static final String TEXTS = "texts";
     public static final Set<String> ROLES = Set.of(SYSTEM_MESSAGE, ANSWER_CONTRACT, SCHEMA, SCHEMA_DEBUG, SCHEMA_PROMPT3,
-            DOCUMENT);
-    private static final List<String> SINGLE_ROLES = List.of(SYSTEM_MESSAGE, SCHEMA, SCHEMA_DEBUG, SCHEMA_PROMPT3);
+            DOCUMENT, TEXTS);
+    private static final List<String> SINGLE_ROLES = List.of(SYSTEM_MESSAGE, SCHEMA, SCHEMA_DEBUG, SCHEMA_PROMPT3, TEXTS);
 
     /** The parts of the system message, one per turn (p2_client.sm_part). */
     public static final List<String> PARTS = List.of("A4a", "A4b", "A4c", "A4d", "A4e", "P2_core", "A5");
@@ -87,7 +89,7 @@ public record Prompt2Release(String id, String name, String systemMessageFile, M
 
     /**
      * Builds a release from its files and checks that they can be read: one system message with every part once,
-     * one answer contract per step, the three schemas and one document per code, each JSON file an object.
+     * one answer contract per step, the three schemas, the texts and one document per code, each JSON file an object.
      *
      * @throws IllegalArgumentException naming every file or part that cannot be used
      */
@@ -127,6 +129,12 @@ public record Prompt2Release(String id, String name, String systemMessageFile, M
         JsonNode production = json(byRole.get(SCHEMA).get(0), problems);
         JsonNode debug = json(byRole.get(SCHEMA_DEBUG).get(0), problems);
         JsonNode prompt3 = json(byRole.get(SCHEMA_PROMPT3).get(0), problems);
+        Prompt2Texts texts = null;
+        try {
+            texts = Prompt2Texts.parse(byRole.get(TEXTS).get(0).text());
+        } catch (IllegalArgumentException e) {
+            problems.add(byRole.get(TEXTS).get(0).file() + ": " + e.getMessage());
+        }
         if (!problems.isEmpty()) {
             throw new IllegalArgumentException(String.join("; ", problems));
         }
@@ -139,7 +147,7 @@ public record Prompt2Release(String id, String name, String systemMessageFile, M
         });
         return new Prompt2Release(id, name, systemMessage.file(), Collections.unmodifiableMap(parts),
                 Collections.unmodifiableMap(answerContracts), production, debug, prompt3,
-                Collections.unmodifiableMap(documents), Collections.unmodifiableMap(versions));
+                Collections.unmodifiableMap(documents), Collections.unmodifiableMap(versions), texts);
     }
 
     /**

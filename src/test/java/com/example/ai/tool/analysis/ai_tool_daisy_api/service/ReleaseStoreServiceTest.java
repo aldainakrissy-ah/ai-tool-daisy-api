@@ -149,7 +149,7 @@ class ReleaseStoreServiceTest {
         assertEquals("DRAFT", report.status());
         assertEquals(Map.of("05", "v6", "06", "v12", "07", "v9", "14", "v3.11", "15", "v2.6", "17", "v4",
                 "23", "v1.8", "R3", "v07"), report.documentVersions());
-        assertEquals(1 + 6 + 3 + 8, report.files().size());
+        assertEquals(1 + 6 + 3 + 1 + 8, report.files().size());
         assertTrue(report.files().stream().filter(f -> f.role().equals("document")).allMatch(f -> f.documentCode() != null));
         assertTrue(files.stream().allMatch(f -> f.getContent() != null), "Prompt 2 keeps every file whole, documents too");
         verify(knowledgeLoader, never()).loadReleaseDocuments(anyString(), anyList());
@@ -226,7 +226,7 @@ class ReleaseStoreServiceTest {
         ReleaseReport report = store.upload(zip(entries));
 
         assertTrue(report.passed(), () -> report.checks().stream().filter(c -> !c.ok()).toList().toString());
-        assertEquals(18, report.files().size());
+        assertEquals(19, report.files().size());
     }
 
     @Test

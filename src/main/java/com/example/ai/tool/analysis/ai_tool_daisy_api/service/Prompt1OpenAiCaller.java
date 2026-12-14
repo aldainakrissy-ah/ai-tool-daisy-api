@@ -3,19 +3,24 @@ package com.example.ai.tool.analysis.ai_tool_daisy_api.service;
 import com.example.ai.tool.analysis.ai_tool_daisy_api.pojo.Prompt1ExperimentResult.CallUsage;
 import com.example.ai.tool.analysis.ai_tool_daisy_api.service.Prompt1TurnRunService.Answer;
 import com.example.ai.tool.analysis.ai_tool_daisy_api.service.Prompt1TurnRunService.TurnFailedException;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.openai.client.OpenAIClient;
+import com.openai.core.JsonValue;
 import com.openai.core.RequestOptions;
 import com.openai.errors.BadRequestException;
 import com.openai.models.Reasoning;
 import com.openai.models.responses.Response;
 import com.openai.models.responses.ResponseCreateParams;
+import com.openai.models.responses.ResponseFormatTextJsonSchemaConfig;
 import com.openai.models.responses.ResponseStatus;
+import com.openai.models.responses.ResponseTextConfig;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.time.Duration;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -74,12 +79,37 @@ public class Prompt1OpenAiCaller {
      */
     public Answer ask(String turn, String label, String instructions, String input, String previousResponseId,
                       String model, String effort) {
+        String cacheKey = cacheKeyPrefix + "-turns-" + Prompt1TurnConfig.tableKey(turn).toLowerCase(Locale.ROOT);
+        return send(turn, label, model, maxOutputTokens,
+                params(instructions, input, previousResponseId, model, effort, cacheKey, maxOutputTokens).build());
+    }
+
+    /**
+     * One OpenAI call with a strict structured-output answer (Jan's Prompt 2 runner): the API returns only JSON
+     * that fits {@code schema}, which must already be strict (every object closed). Otherwise as {@link #ask}.
+     */
+    public Answer askStructured(String label, String instructions, String input, String previousResponseId,
+                                String model, String effort, String cacheKey, JsonNode schema, long maxTokens) {
+        Map<String, JsonValue> properties = new LinkedHashMap<>();
+        schema.properties().forEach(entry -> properties.put(entry.getKey(), JsonValue.fromJsonNode(entry.getValue())));
+        ResponseCreateParams built = params(instructions, input, previousResponseId, model, effort, cacheKey, maxTokens)
+                .text(ResponseTextConfig.builder().format(ResponseFormatTextJsonSchemaConfig.builder()
+                        .name("answer")
+                        .schema(ResponseFormatTextJsonSchemaConfig.Schema.builder().putAllAdditionalProperties(properties).build())
+                        .strict(true)
+                        .build()).build())
+                .build();
+        return send(label, label, model, maxTokens, built);
+    }
+
+    private static ResponseCreateParams.Builder params(String instructions, String input, String previousResponseId,
+                                                       String model, String effort, String cacheKey, long maxTokens) {
         ResponseCreateParams.Builder params = ResponseCreateParams.builder()
                 .model(model)
                 .input(input)
-                .maxOutputTokens(maxOutputTokens)
+                .maxOutputTokens(maxTokens)
                 .store(true)
-                .promptCacheKey(cacheKeyPrefix + "-turns-" + Prompt1TurnConfig.tableKey(turn).toLowerCase(Locale.ROOT));
+                .promptCacheKey(cacheKey);
         if (effort != null && !effort.isBlank()) {
             params.reasoning(Reasoning.builder().effort(Prompt1ExperimentService.parseReasoningEffort(effort)).build());
         }
@@ -89,7 +119,11 @@ public class Prompt1OpenAiCaller {
         if (instructions != null) {
             params.instructions(instructions);
         }
-        ResponseCreateParams built = params.build();
+        return params;
+    }
+
+    /** Sends one call (background mode with polling, or an ordinary call) with retries for transient errors. */
+    private Answer send(String turn, String label, String model, long maxTokens, ResponseCreateParams built) {
         boolean useBackground = background;
         for (int attempt = 0; ; attempt++) {
             long start = System.currentTimeMillis();
@@ -115,7 +149,7 @@ public class Prompt1OpenAiCaller {
                         usage.getDurationMs(), usage.getInputTokens(), usage.getCachedInputTokens(),
                         usage.getOutputTokens(), usage.getEstimatedCostUsd());
                 if (ResponseStatus.INCOMPLETE.equals(response.status().orElse(null))) {
-                    throw new TurnFailedException(turn, "answer cut off (max_output_tokens = " + maxOutputTokens + " too low?)");
+                    throw new TurnFailedException(turn, "answer cut off (max_output_tokens = " + maxTokens + " too low?)");
                 }
                 return new Answer(outputText(response), response.id(), usage);
             } catch (TurnFailedException e) {

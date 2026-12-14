@@ -77,6 +77,42 @@ class Prompt1BackendV07Test {
                 Prompt1ProductionJson.schemaErrors(MAPPER.readTree("{}"), schema));
     }
 
+    /** Prompt 2's schemas also use const, anyOf, oneOf and prefixItems (draft 2020-12). */
+    @Test
+    void schemaErrorsCheckConstAnyOfOneOfAndPrefixItems() throws Exception {
+        JsonNode schema = MAPPER.readTree("""
+                {"type": "object", "properties": {
+                  "id": {"const": "Prompt_2"},
+                  "a4b": {"anyOf": [{"type": "null"}, {"type": "object", "required": ["title"]}]},
+                  "one": {"oneOf": [{"type": "string", "maxLength": 3}, {"type": "string", "pattern": "^x"}]},
+                  "cols": {"type": "array", "prefixItems": [{"const": "meaning_id"}, {"const": "observation_id"}],
+                           "items": {"type": "string"}}}}""");
+
+        assertEquals(List.of(), Prompt1ProductionJson.schemaErrors(MAPPER.readTree(
+                "{\"id\": \"Prompt_2\", \"a4b\": null, \"one\": \"abc\", \"cols\": [\"meaning_id\", \"observation_id\", \"x\"]}"), schema));
+        assertEquals(List.of(), Prompt1ProductionJson.schemaErrors(MAPPER.readTree("{\"a4b\": {\"title\": \"t\"}, \"one\": \"xyzzy\"}"), schema));
+        List<String> errors = Prompt1ProductionJson.schemaErrors(MAPPER.readTree(
+                "{\"id\": \"Prompt_3\", \"a4b\": {}, \"one\": \"xy\", \"cols\": [\"observation_id\", \"observation_id\", 1]}"), schema);
+        assertTrue(errors.contains("$.id: 'Prompt_3' is not 'Prompt_2'"), errors.toString());
+        assertTrue(errors.contains("$.a4b: matches none of the anyOf options"), errors.toString());
+        assertTrue(errors.contains("$.one: matches 2 oneOf options"), errors.toString());
+        assertTrue(errors.contains("$.cols[0]: 'observation_id' is not 'meaning_id'"), errors.toString());
+        assertTrue(errors.contains("$.cols[2]: expected string, got int"), errors.toString());
+        assertEquals(5, errors.size(), errors.toString());
+        assertEquals(List.of("$.one: matches none of the oneOf options"),
+                Prompt1ProductionJson.schemaErrors(MAPPER.readTree("{\"one\": \"abcd\"}"), schema));
+    }
+
+    /** A validation keyword the checker does not implement fails closed instead of accepting anything. */
+    @Test
+    void anUnsupportedKeywordIsRefusedNotIgnored() throws Exception {
+        for (String keyword : List.of("allOf", "not", "uniqueItems", "patternProperties")) {
+            JsonNode schema = MAPPER.readTree("{\"type\": \"object\", \"properties\": {\"a\": {\"" + keyword + "\": []}}}");
+            assertEquals(List.of("$.a: schema keyword " + keyword + " not supported"),
+                    Prompt1ProductionJson.schemaErrors(MAPPER.readTree("{\"a\": 1}"), schema));
+        }
+    }
+
     /** A schema form the checker does not know is an error, never a silent pass. */
     @Test
     void anUnknownSchemaFormIsRefusedNotIgnored() throws Exception {

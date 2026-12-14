@@ -508,8 +508,22 @@ public final class Prompt1RunCheck {
             }
         }
         checkComplaintThread(files, req.test(1), obs, means, links);
-        List<String> fc = means.entrySet().stream().filter(e -> "functional_contribution".equals(e.getValue().get("admission")))
-                .map(e -> e.getKey()).toList();
+        // v08f (Prompt 2): a measurement meaning (observation whose source references are all A4b/A4c/A4d modules) is
+        // only stored: it has no grouping row, no place in a direction and no link, whatever its admission
+        Set<String> meas = new HashSet<>();
+        means.forEach((k, m) -> {
+            Map<String, String> o = obs.get(get(m, "observation_id"));
+            if (o != null && Prompt1P2Basis.measured(o)) {
+                meas.add(k);
+            }
+        });
+        List<String> fc = means.entrySet().stream().filter(e -> "functional_contribution".equals(e.getValue().get("admission"))
+                && !meas.contains(e.getKey())).map(e -> e.getKey()).toList();
+        for (Map<String, String> l : links.values()) {
+            if (meas.contains(get(l, "from_meaning_id")) || meas.contains(get(l, "to_meaning_id"))) {
+                bad(get(l, "link_id") + ": link van/naar meetbetekenis (alleen opslaan)");
+            }
+        }
         Map<String, Map<String, String>> dirs = new LinkedHashMap<>();
         if (req.test(1)) {
             tsv(files, "directions.tsv", true).forEach(d -> dirs.put(get(d, "direction_id"), d));
@@ -539,6 +553,9 @@ public final class Prompt1RunCheck {
                 }
                 ids(dirs.get(d).get("context_ids")).stream().filter(x -> fc.contains(x))
                         .forEach(x -> bad(d + ": functionele bijdrage " + x + " als context"));
+                List<String> placed = new ArrayList<>(ids(dirs.get(d).get("member_ids")));
+                placed.addAll(ids(dirs.get(d).get("context_ids")));
+                placed.stream().filter(x -> meas.contains(x)).forEach(x -> bad(d + ": meetbetekenis " + x + " in een richting (alleen opslaan)"));
             }
             for (String m : fc) {
                 int n = owner.getOrDefault(m, List.of()).size();

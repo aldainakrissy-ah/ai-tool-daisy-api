@@ -59,25 +59,7 @@ class Prompt1TurnRunServiceReplayTest {
         Prompt1SourcePackageService packages = mock(Prompt1SourcePackageService.class);
         when(packages.readKeys(anyList(), any())).thenAnswer(call -> Prompt1SourcePackageService.readKeys(documents, call.getArgument(0)));
         when(packages.documents(any())).thenReturn(documents);
-
-        repository = mock(Prompt1RunFileRepository.class);
-        when(repository.findByRunIdAndName(anyString(), anyString()))
-                .thenAnswer(call -> Optional.ofNullable(stored.get(call.getArgument(0) + "/" + call.getArgument(1))));
-        when(repository.upsert(anyString(), anyString(), anyString(), any())).thenAnswer(call -> {
-            stored.put(call.getArgument(0) + "/" + call.getArgument(1), Prompt1RunFileEntity.builder()
-                    .runId(call.getArgument(0)).name(call.getArgument(1)).content(call.getArgument(2))
-                    .updatedAt(call.getArgument(3)).build());
-            return 1;
-        });
-        when(repository.findNamesOfRun(anyString())).thenAnswer(call -> stored.values().stream()
-                .filter(file -> file.getRunId().equals(call.getArgument(0))).map(file -> file.getName()).sorted().toList());
-        when(repository.findByRunIdOrderByNameAsc(anyString())).thenAnswer(call -> stored.values().stream()
-                .filter(file -> file.getRunId().equals(call.getArgument(0)))
-                .sorted(Comparator.comparing(file -> file.getName())).toList());
-        when(repository.findByRunIdAndNameNotLikeOrderByNameAsc(anyString(), anyString())).thenAnswer(call -> stored.values().stream()
-                .filter(file -> file.getRunId().equals(call.getArgument(0))
-                        && !file.getName().startsWith(call.<String>getArgument(1).replace("%", "")))
-                .sorted(Comparator.comparing(file -> file.getName())).toList());
+        repository = Prompt1TestFiles.repository(stored);
         runFiles = new Prompt1RunFiles(repository);
         org.mockito.Mockito.clearInvocations(repository);  // count only the calls of the run
 

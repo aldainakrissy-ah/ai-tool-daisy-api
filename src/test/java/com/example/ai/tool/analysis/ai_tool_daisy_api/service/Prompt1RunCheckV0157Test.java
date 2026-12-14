@@ -35,6 +35,24 @@ class Prompt1RunCheckV0157Test {
         return files;
     }
 
+    /** v08f (Prompt 2): a measurement meaning is only stored: no link, no place in a direction, and no constitutive group needed. */
+    @Test
+    void aMeasurementMeaningIsOnlyStored() throws Exception {
+        Map<String, String> files = stepOneFiles();
+        files.put("observations.tsv", files.get("observations.tsv")
+                + "OBS_004\tother_client_source\tA4e\t{\"bronnen\": \"BRON_A4b_01\", \"observatie\": \"ratio laag\"}\n");
+        files.put("meanings.tsv", files.get("meanings.tsv") + "M003\tOBS_004\tOBS_004\tratio laag\tfunctional_contribution\tb\n");
+        files.put("links.tsv", files.get("links.tsv") + "L010\tM003\tM001\tqualifies\tOBS_004\tratio laag\t—\n");
+        files.put("grouping.tsv", "direction_id\tmeaning_id\tdecision\tbasis\nFD_001\tM001\tmember\tb\n");
+        files.put("directions.tsv", "direction_id\tidentity\tbasis_type\tmember_ids\tcontext_ids\toverlap_resolutions\n"
+                + "FD_001\tx\tsingle_contribution\tM001\tM003\t—\n");
+        List<String> problems = check(files, 1).problems();
+        assertTrue(problems.contains("L010: link van/naar meetbetekenis (alleen opslaan)"), problems.toString());
+        assertTrue(problems.contains("FD_001: meetbetekenis M003 in een richting (alleen opslaan)"), problems.toString());
+        assertFalse(problems.stream().anyMatch(p -> p.startsWith("3.5: M003")), "no constitutive group for a measurement meaning");
+        assertFalse(problems.stream().anyMatch(p -> p.contains("functionele bijdrage M003")), problems.toString());
+    }
+
     @Test
     void everyObservationNeedsAMeaningAndTheComplaintThreadIsChecked() throws Exception {
         List<String> problems = check(stepOneFiles(), 1).problems();
