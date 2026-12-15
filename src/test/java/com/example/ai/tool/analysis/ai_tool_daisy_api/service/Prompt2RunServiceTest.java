@@ -11,6 +11,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.HttpStatus;
 
 import java.time.LocalDateTime;
@@ -26,6 +28,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -250,18 +254,19 @@ class Prompt2RunServiceTest {
 
         assertEquals(Status.FAILED, run.getStatus());
         assertEquals("core run: Turn A1: no answer", run.getError());
-        verify(modules, never()).a5(any(), any(), any(), any(), any(), any(), any());
+        verify(modules, never()).a5(any(), any(), any(), any(), any(), anyBoolean(), any(), any());
         assertNull(run.getProductionResult());
     }
 
-    @Test
-    void aFinalAssemblyThatIsNotValidFailsTheRunWithItsValidationErrors() {
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aFinalAssemblyThatIsNotValidFailsTheRunWithItsValidationErrors(boolean hrv) {
         Prompt2RunEntity run = queued();
         when(modules.a4a(any(), any(), any())).thenReturn(outcome("A4a", "locked_not_present"));
         when(modules.a4b(any(), any(), any())).thenReturn(outcome("A4b", "locked_not_present"));
         when(modules.a4d(any(), any(), any())).thenReturn(outcome("A4d", "locked_not_present"));
         when(modules.a4e(any(), any(), any(), any())).thenReturn(outcome("A4e", Prompt2Turns.LOCKED));
-        when(modules.a5(any(), any(), any(), any(), any(), any(), any())).thenReturn(outcome("A5", Prompt2Turns.LOCKED));
+        when(modules.a5(any(), any(), any(), any(), any(), anyBoolean(), any(), any())).thenReturn(outcome("A5", Prompt2Turns.LOCKED));
         Prompt1ExperimentResult core = Prompt1ExperimentResult.builder().build();
         core.setResult(MAPPER.createObjectNode().put("run_status", "valid"));
         when(turnRunService.run(any(), any(), any(), any(Prompt1TurnRunService.Plan.class), any(), any())).thenReturn(core);
@@ -275,8 +280,11 @@ class Prompt2RunServiceTest {
             coreInput.when(() -> Prompt2Core.input(any(), any(), any(), any(), any())).thenReturn(new Prompt2Core.Input(
                     mock(Prompt1P2Basis.class), new Prompt1ExperimentService.IntakeFile("a4e.json", new byte[0]), List.of()));
             assemble.when(() -> Prompt2Assemble.run(any(), any(), any(), any(), any(), any())).thenReturn(assembled);
-            service.execute("r1", work(Prompt2ClientInput.of("Test", List.of())));
+            service.execute("r1", work(Prompt2ClientInput.of("Test", hrv
+                    ? List.of(new Prompt2ClientInput.ClientFile("HRV", "A4c", MAPPER.createObjectNode())) : List.of())));
         }
+
+        verify(modules).a5(any(), any(), any(), any(), any(), eq(hrv), any(), any());
 
         assertEquals(Status.FAILED, run.getStatus());
         assertEquals("final: first; second", run.getError());

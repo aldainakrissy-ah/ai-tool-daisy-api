@@ -80,10 +80,11 @@ public class Prompt2ModuleService {
      *
      * @param intake   the client's intake questionnaire, or null
      * @param personal the client's personal data, or null (only its health fields are used)
+     * @param hrvMeasured the client's sources have an HRV measurement, also when A4c did not assess it
      */
     Prompt2Turns.ModuleRun a5(Map<String, Prompt2A4e.Locked> lock, Prompt2A4e.Locked a4e, Prompt2A5.Core core, JsonNode intake,
-                              JsonNode personal, Prompt2Release release, Prompt2Turns turns) {
-        return Prompt2A5.run(lock, a4e, core, intake, personal, release, turns);
+                              JsonNode personal, boolean hrvMeasured, Prompt2Release release, Prompt2Turns turns) {
+        return Prompt2A5.run(lock, a4e, core, intake, personal, hrvMeasured, release, turns);
     }
 
     /** The live model calls of a module turn. */

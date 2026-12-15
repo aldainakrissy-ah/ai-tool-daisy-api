@@ -188,9 +188,9 @@ final class Prompt2A5 {
     /**
      * Jan's {@code existing_set} (A4_EXISTING_ANALYSIS_SET, SM 21.6.1): HMA when A4b is present, HRV when A4c is present,
      * every A4d report by canonical name (without the part in brackets, or an alias), plus what counts as present through
-     * the doc 17 column.
+     * the doc 17 column. Unlike Jan's, an HRV measurement also counts without A4c, so A5 never proposes one the client has.
      */
-    static Existing existingSet(List<Lab> index, Map<String, Prompt2A4e.Locked> lock, Prompt2Texts wording) {
+    static Existing existingSet(List<Lab> index, Map<String, Prompt2A4e.Locked> lock, boolean hrvMeasured, Prompt2Texts wording) {
         Set<String> present = new TreeSet<>();
         List<String> w = new ArrayList<>();
         Set<String> names = new HashSet<>();
@@ -198,7 +198,7 @@ final class Prompt2A5 {
         if ("present".equals(status(lock, "A4b")) && names.contains(wording.line(A5_HMA_NAME))) {
             present.add(wording.line(A5_HMA_NAME));
         }
-        if ("present".equals(status(lock, "A4c")) && names.contains(wording.line(A5_HRV_NAME))) {
+        if ((hrvMeasured || "present".equals(status(lock, "A4c"))) && names.contains(wording.line(A5_HRV_NAME))) {
             present.add(wording.line(A5_HRV_NAME));
         }
         if ("present".equals(status(lock, "A4d"))) {
@@ -680,17 +680,18 @@ final class Prompt2A5 {
      * @param core     the core run A5 rests on
      * @param intake   the client's intake questionnaire file (as Prompt 1 reads it), or null
      * @param personal the client's personal data file, or null
+     * @param hrvMeasured the client's sources have an HRV measurement, also when A4c did not assess it
      * @throws IllegalStateException when the gate fails (INVALID_A5_DERIVATION_ORDER) or the core run is not valid
      */
     static Prompt2Turns.ModuleRun run(Map<String, Prompt2A4e.Locked> lock, Prompt2A4e.Locked a4e, Core core, JsonNode intake,
-                                      JsonNode personal, Prompt2Release release, Prompt2Turns turns) {
+                                      JsonNode personal, boolean hrvMeasured, Prompt2Release release, Prompt2Turns turns) {
         Prompt2Texts wording = release.texts();
         List<String> bad = gate(Prompt2A4e.lockProblems(lock, wording), a4e, core, wording);
         if (!bad.isEmpty()) {
             throw new IllegalStateException(wording.line(A5_STOPPED, String.join("\n- ", bad)));
         }
         List<Lab> index = labIndex(release.documents().get("17"), wording);
-        Existing existing = existingSet(index, lock, wording);
+        Existing existing = existingSet(index, lock, hrvMeasured, wording);
         Set<String> present = existing.present();
         List<Lab> cands = candidates(index, present);
         List<Obs> obs = observations(a4e.module().output());

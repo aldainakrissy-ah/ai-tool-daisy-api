@@ -133,7 +133,7 @@ class Prompt2ModulesReplayTest {
         Path runDir = run(caseId, String.format("p2_modules_run%02d", runNumber));
         Prompt2Turns.ModuleRun result = Prompt2A5.run(Prompt2TestFiles.janLock(caseId, runNumber), Prompt2TestFiles.janA4e(caseId, a4eRun),
                 Prompt2TestFiles.janCore(caseId, coreRun, a4eRun), Prompt2TestFiles.janClientFile(caseId, coreRun, "intake_questionnaire"),
-                Prompt2TestFiles.janClientFile(caseId, coreRun, "personal_data"), release(), fake(runDir, release()));
+                Prompt2TestFiles.janClientFile(caseId, coreRun, "personal_data"), false, release(), fake(runDir, release()));
         compare(runDir, result, name -> name.startsWith("A5") || name.startsWith("antwoord_A5"));
         assertEquals(Prompt2Turns.LOCKED, result.lock());
     }

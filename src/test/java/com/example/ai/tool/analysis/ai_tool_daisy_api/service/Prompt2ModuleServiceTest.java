@@ -83,7 +83,7 @@ class Prompt2ModuleServiceTest {
         Prompt2A5.Core core = new Prompt2A5.Core("p2_run01", JsonNodeFactory.instance.objectNode(),
                 JsonNodeFactory.instance.objectNode().put("run_status", "invalid"), "p2_modules_run01");
 
-        IllegalStateException stop = assertThrows(IllegalStateException.class, () -> service.a5(Map.of(), null, core, null, null, RELEASE, service.turns(RELEASE)));
+        IllegalStateException stop = assertThrows(IllegalStateException.class, () -> service.a5(Map.of(), null, core, null, null, false, RELEASE, service.turns(RELEASE)));
 
         assertEquals(TEXTS.line(A5_CORE_NOT_VALID, "p2_run01", "invalid"), stop.getMessage());
         verifyNoInteractions(caller);

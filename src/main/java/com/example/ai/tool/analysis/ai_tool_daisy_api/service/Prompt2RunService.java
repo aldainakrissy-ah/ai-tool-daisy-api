@@ -359,7 +359,7 @@ public class Prompt2RunService {
 
             step("A5");
             Prompt2Turns.ModuleRun a5 = moduleService.a5(lock, a4e, coreRun, clientFile(coreWorkingFiles, "intake_questionnaire"),
-                    clientFile(coreWorkingFiles, "personal_data"), release, turns);
+                    clientFile(coreWorkingFiles, "personal_data"), hrvMeasured(), release, turns);
             module("A5", a5);
             requireLocked("A5", a5);
 
@@ -389,10 +389,14 @@ public class Prompt2RunService {
 
         private Prompt2Turns.ModuleRun a4c(Prompt2ClientInput input) {
             Prompt2Turns.ModuleRun outcome = a4c.apply(input);
-            if (!input.files("A4c").isEmpty() && "not_present".equals(outcome.output().path("status").asText())) {
+            if (hrvMeasured() && "not_present".equals(outcome.output().path("status").asText())) {
                 notes.add("A4c (HRV): the client has HRV data, but the HRV analysis is not available yet; A4c is not present in this run.");
             }
             return outcome;
+        }
+
+        private boolean hrvMeasured() {
+            return !work.input().files("A4c").isEmpty();
         }
 
         /** Stores a module's files and its lock status. */

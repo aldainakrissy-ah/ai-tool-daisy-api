@@ -13,6 +13,7 @@ import java.util.Set;
 import static com.example.ai.tool.analysis.ai_tool_daisy_api.service.Prompt2Texts.Line.*;
 import static com.example.ai.tool.analysis.ai_tool_daisy_api.service.Prompt2TestTexts.TEXTS;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -95,13 +96,24 @@ class Prompt2A5Test {
                   {"lab_report_id": "LAB_01", "canonical_lab_analysis": "Volledig  bloedonderzoek (2025)"},
                   {"lab_report_id": "LAB_02", "canonical_lab_analysis": "Onbekend"}]}}"""));
 
-        Prompt2A5.Existing existing = Prompt2A5.existingSet(index, lock, TEXTS);
+        Prompt2A5.Existing existing = Prompt2A5.existingSet(index, lock, false, TEXTS);
 
         assertEquals(Set.of(TEXTS.line(A5_HMA_NAME), "Bloedbeeld", "Ferritine"), existing.present());
         assertEquals(List.of(TEXTS.line(A5_REPORT_NOT_IN_INDEX, "LAB_02", "Onbekend")),
                 existing.warnings());
         assertEquals(List.of("Ontlasting", TEXTS.line(A5_HRV_NAME)),
                 Prompt2A5.candidates(index, existing.present()).stream().map(lab -> lab.name()).toList());
+    }
+
+    @Test
+    void anHrvTheClientHasIsNotProposedWhenA4cDidNotAssessIt() {
+        List<Prompt2A5.Lab> index = Prompt2A5.labIndex(DOC17, TEXTS);
+        Map<String, Prompt2A4e.Locked> lock = Map.of("A4c", locked("r1", "{\"status\": \"not_present\"}"));
+
+        Set<String> present = Prompt2A5.existingSet(index, lock, true, TEXTS).present();
+
+        assertEquals(Set.of(TEXTS.line(A5_HRV_NAME)), present);
+        assertFalse(Prompt2A5.candidates(index, present).stream().anyMatch(lab -> lab.name().equals(TEXTS.line(A5_HRV_NAME))));
     }
 
     @Test
