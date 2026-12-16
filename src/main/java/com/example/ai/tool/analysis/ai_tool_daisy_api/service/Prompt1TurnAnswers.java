@@ -80,6 +80,14 @@ public final class Prompt1TurnAnswers {
      * @param files the run's working files so far
      */
     public static Ingested ingest(Prompt1TurnConfig config, String turn, String answer, Map<String, String> files) {
+        return ingest(config, turn, answer, files, null);
+    }
+
+    /**
+     * Turn A1, A2 or A3; in a Prompt 2 core run ({@code basis} not null, Jan's v07b/v08) the closed rows of the basis run
+     * are merged in first and the measurement rule (v08f) is checked.
+     */
+    static Ingested ingest(Prompt1TurnConfig config, String turn, String answer, Map<String, String> files, Prompt1P2Basis basis) {
         Prompt1TurnConfig.Turn table = config.turns().get(turn);
         if (table == null || table.files().isEmpty()) {
             throw new IllegalArgumentException("Turn " + turn + " has no model answer to ingest");
@@ -89,14 +97,27 @@ public final class Prompt1TurnAnswers {
         if (turn.equals("A1") && !blocks.containsKey("complaint_thread.tsv")) {  // v09p: no thread → header only
             blocks.put("complaint_thread.tsv", config.headers().get("complaint_thread.tsv") + "\n");
         }
-        List<String> missing = table.files().stream().filter(name -> !blocks.containsKey(name)).toList();
+        List<String> names = table.files();
+        if (turn.equals("A1") && basis != null && !blocks.containsKey("priority_grounds.tsv")) {
+            names = names.stream().filter(name -> !name.equals("priority_grounds.tsv")).toList();  // v09h: closed priority
+        }
+        List<String> missing = names.stream().filter(name -> !blocks.containsKey(name)).toList();
         if (!missing.isEmpty()) {
             throw new RefusedException("answer lacks block(s): " + String.join(", ", missing));
         }
         List<String> notes = new ArrayList<>();
-        joinBrokenLines(config, blocks, table.files(), notes);
+        joinBrokenLines(config, blocks, names, notes);
+        if (turn.equals("A1") && basis != null) {  // v07b/v08: the closed basis rows, the measurements only stored
+            notes.addAll(basis.mergeBasis(blocks));
+            quietly(() -> notes.addAll(Prompt1P2Basis.stripMeasurements(config.headers(), blocks, files.get("observations.tsv"))));
+            notes.addAll(basis.mergeIncremental(config.headers(), blocks));
+        }
         if (turn.equals("A1")) {
             repairA1(config, blocks, files.get("observations.tsv"), notes);
+        }
+        if (turn.equals("A2") && basis != null) {  // v08: closed Step 4 rows for every FTF new content did not change
+            notes.addAll(basis.mergeA2(config, blocks, Prompt1TurnRules.admittedFtfs(file(files, "cts_admission.tsv")),
+                    new HashSet<>(basis.deltaFtfs(files)), basis.newIds(files)));
         }
         if (turn.equals("A2")) {  // v06a: the model writes only passes = yes rows; the backend completes the core filter grid
             quietly(() -> {
@@ -121,7 +142,7 @@ public final class Prompt1TurnAnswers {
             }
         }
         List<FileWrite> writes = new ArrayList<>();
-        for (String name : table.files()) {
+        for (String name : names) {
             String body = stripNewlines(blocks.get(name));
             checkColumns(config, name, body);
             writes.add(new FileWrite(name, body + "\n", false));
@@ -139,6 +160,12 @@ public final class Prompt1TurnAnswers {
             if (!bad.isEmpty()) {
                 throw new RefusedException("directions.tsv: functional contribution(s) in context_ids (doc 18 allows only "
                         + "retained_context there; move to member_ids of its own group or drop): " + String.join("; ", bad));
+            }
+            if (basis != null) {  // v08: the measurement rule of Prompt 2
+                List<String> measured = Prompt1P2Basis.measurementProblems(blocks, files.get("observations.tsv"));
+                if (!measured.isEmpty()) {
+                    throw new RefusedException(String.join("\n", measured));
+                }
             }
             // v09q: normally removed by dropUnconnectedDominantContext; refused only when that repair could not run
             List<String> unconnected = Prompt1A1Repairs.unconnectedDominantContext(blocks);
@@ -415,6 +442,12 @@ public final class Prompt1TurnAnswers {
      */
     public static Ingested ingestC(Prompt1TurnConfig config, String heta, String answer, Map<String, String> files,
                                    List<String> signals, String hetaName) {
+        return ingestC(config, heta, answer, files, signals, hetaName, null);
+    }
+
+    /** Turn C; in a Prompt 2 core run the closed Prompt 1 rows of the HETA stay unless new content changes them (v08). */
+    static Ingested ingestC(Prompt1TurnConfig config, String heta, String answer, Map<String, String> files,
+                            List<String> signals, String hetaName, Prompt1P2Basis basis) {
         refuseIncomplete("C_" + heta, answer);
         Map<String, String> blocks = blocks(answer);
         List<String> missing = config.cFiles().stream().filter(name -> !blocks.containsKey(name)).toList();
@@ -425,6 +458,7 @@ public final class Prompt1TurnAnswers {
         List<String> cleaned = new ArrayList<>();
         Map<String, List<String>> kept = new LinkedHashMap<>();
         joinBrokenLines(config, blocks, config.cFiles(), cleaned);
+        List<String> p2Notes = basis == null ? List.of() : basis.mergeC(config, heta, blocks, files);
         for (String name : config.cFiles()) {
             String header = config.headers().get(name);
             List<String> rows = new ArrayList<>();
@@ -491,6 +525,7 @@ public final class Prompt1TurnAnswers {
         if (!projected.notes().isEmpty()) {
             notes.add("12.4-projectie wijkt af van het antwoord (backend gevolgd): " + String.join("; ", projected.notes()));
         }
+        notes.addAll(p2Notes);
         return new Ingested(writes, "", notes);
     }
 

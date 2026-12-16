@@ -124,8 +124,9 @@ public final class Prompt1ProductionJson {
 
     /**
      * {@code schema_errors}: checks data against the production schema with the JSON Schema keywords it uses (type,
-     * required, additionalProperties, properties, items, enum, pattern, minLength, maxLength, minItems, maxItems,
-     * minimum, maximum, $ref). Returns the messages; empty when the data conforms.
+     * required, additionalProperties, properties, items, prefixItems, enum, const, pattern, minLength, maxLength,
+     * minItems, maxItems, minimum, maximum, anyOf, oneOf, $ref). Returns the messages; empty when the data conforms. A
+     * schema with another validation keyword fails closed (it would otherwise accept anything).
      */
     public static List<String> schemaErrors(JsonNode data, JsonNode root) {
         List<String> errors = new ArrayList<>();
@@ -144,6 +145,12 @@ public final class Prompt1ProductionJson {
             }
             sc = target;
         }
+        for (String keyword : UNSUPPORTED) {
+            if (sc.has(keyword)) {
+                errors.add(path + ": schema keyword " + keyword + " not supported");
+                return;
+            }
+        }
         if (sc.has("type") && !sc.get("type").isTextual()) {  // fail closed: e.g. a list of types is not supported
             errors.add(path + ": schema type " + sc.get("type") + " not supported (one type name expected)");
             return;
@@ -152,6 +159,21 @@ public final class Prompt1ProductionJson {
         if (type != null && !hasType(v, type)) {
             errors.add(path + ": expected " + type + ", got " + typeName(v));
             return;
+        }
+        if (sc.has("const") && !sc.get("const").equals(v)) {
+            errors.add(path + ": " + repr(v) + " is not " + repr(sc.get("const")));
+        }
+        if (sc.has("anyOf") || sc.has("oneOf")) {
+            String keyword = sc.has("anyOf") ? "anyOf" : "oneOf";
+            int matches = 0;
+            for (JsonNode option : sc.get(keyword)) {
+                List<String> optionErrors = new ArrayList<>();
+                check(v, option, root, path, optionErrors);
+                matches += optionErrors.isEmpty() ? 1 : 0;
+            }
+            if (matches == 0 || (keyword.equals("oneOf") && matches > 1)) {
+                errors.add(path + ": " + (matches == 0 ? "matches none of the " + keyword + " options" : "matches " + matches + " oneOf options"));
+            }
         }
         if (sc.has("enum")) {
             boolean found = false;
@@ -186,9 +208,10 @@ public final class Prompt1ProductionJson {
             if (v.size() < sc.path("minItems").asInt(0) || v.size() > sc.path("maxItems").asInt(Integer.MAX_VALUE)) {
                 errors.add(path + ": " + v.size() + " items out of range");
             }
+            JsonNode prefix = sc.path("prefixItems");
             JsonNode items = sc.has("items") ? sc.get("items") : JsonNodeFactory.instance.objectNode();
             for (int i = 0; i < v.size(); i++) {
-                check(v.get(i), items, root, path + "[" + i + "]", errors);
+                check(v.get(i), i < prefix.size() ? prefix.get(i) : items, root, path + "[" + i + "]", errors);
             }
         }
         if (v.isObject()) {
@@ -213,6 +236,11 @@ public final class Prompt1ProductionJson {
             }
         }
     }
+
+    /** Validation keywords this checker does not implement; a schema that uses one fails closed. */
+    private static final List<String> UNSUPPORTED = List.of("allOf", "not", "if", "then", "else", "patternProperties",
+            "propertyNames", "dependentRequired", "dependentSchemas", "contains", "uniqueItems", "exclusiveMinimum",
+            "exclusiveMaximum", "multipleOf", "minProperties", "maxProperties", "unevaluatedProperties", "unevaluatedItems");
 
     /** Python's isinstance for the JSON types (a boolean is no integer or number). */
     private static boolean hasType(JsonNode v, String type) {

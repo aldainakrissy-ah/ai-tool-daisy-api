@@ -54,6 +54,16 @@ public final class Prompt1Tsv {
         return rows;
     }
 
+    /** A line as column → value (Python's {@code dict(zip(head, line.split("\t")))}: missing cells are absent). */
+    static Map<String, String> zip(List<String> head, String line) {
+        String[] cells = line.split("\t", -1);
+        Map<String, String> row = new LinkedHashMap<>();
+        for (int i = 0; i < head.size() && i < cells.length; i++) {
+            row.put(head.get(i), cells[i]);
+        }
+        return row;
+    }
+
     /** The IDs in a list cell: comma (or semicolon) separated, without blanks and "—". */
     public static List<String> ids(String cell) {
         List<String> ids = new ArrayList<>();

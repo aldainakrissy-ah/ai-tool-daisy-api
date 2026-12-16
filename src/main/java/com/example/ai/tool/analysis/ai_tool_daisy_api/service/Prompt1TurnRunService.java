@@ -148,6 +148,16 @@ public class Prompt1TurnRunService {
                 release.systemMessageFile());
     }
 
+    /**
+     * The plan of a finished run from its stored model and effort (a Prompt 2 core run takes those of its Prompt 1 basis
+     * run, as Jan's runner does).
+     *
+     * @throws IllegalArgumentException when a spec leaves a turn without a model or effort
+     */
+    Plan plan(String modelSpec, String effortSpec) {
+        return new Plan(null, modelSpec, effortSpec, modelPlan(modelSpec), effortPlan(effortSpec));
+    }
+
     /** The plan of a run: the requested preset, otherwise the configured preset, otherwise the model and effort settings. */
     Plan plan(String requestedPreset) {
         String name = requestedPreset != null && !requestedPreset.isBlank() ? requestedPreset.strip().toLowerCase(Locale.ROOT)
@@ -178,13 +188,29 @@ public class Prompt1TurnRunService {
      */
     public Prompt1ExperimentResult run(String runId, List<IntakeFile> files, Prompt1Release release,
                                        String requestedPreset, Consumer<String> onPhase) {
-        Plan plan = plan(requestedPreset);
+        return run(runId, files, release, requestedPreset, onPhase, null);
+    }
+
+    /**
+     * Runs every turn on OpenAI; with a basis it is the core run of Prompt 2 (Jan's {@code p2_run_core.py}): the Prompt 1
+     * route again with the A4e observations as an extra client file, on top of the closed judgements of the basis run.
+     *
+     * @param basis the Prompt 1 basis run of a Prompt 2 core run, or null for an ordinary Prompt 1 run
+     */
+    public Prompt1ExperimentResult run(String runId, List<IntakeFile> files, Prompt1Release release,
+                                       String requestedPreset, Consumer<String> onPhase, Prompt1P2Basis basis) {
+        return run(runId, files, release, plan(requestedPreset), onPhase, basis);
+    }
+
+    /** Runs every turn on OpenAI with this plan (see above). */
+    Prompt1ExperimentResult run(String runId, List<IntakeFile> files, Prompt1Release release, Plan plan,
+                                Consumer<String> onPhase, Prompt1P2Basis basis) {
         return run(runId, files, release, (turn, label, instructions, input, previous) -> {
             String key = Prompt1TurnConfig.tableKey(turn);
             String turnModel = plan.models().get(key);
             return openAiCaller.ask(turn, label, instructions, input, previous,
                     turnModel == null || turnModel.isBlank() ? model : turnModel, plan.efforts().get(key));
-        }, plan, onPhase);
+        }, plan, onPhase, basis);
     }
 
     Prompt1ExperimentResult run(String runId, List<IntakeFile> files, Prompt1Release release, Model ask) {
@@ -193,6 +219,11 @@ public class Prompt1TurnRunService {
 
     Prompt1ExperimentResult run(String runId, List<IntakeFile> files, Prompt1Release release, Model ask, Plan plan,
                                 Consumer<String> onPhase) {
+        return run(runId, files, release, ask, plan, onPhase, null);
+    }
+
+    Prompt1ExperimentResult run(String runId, List<IntakeFile> files, Prompt1Release release, Model ask, Plan plan,
+                                Consumer<String> onPhase, Prompt1P2Basis basis) {
         Prompt1TurnConfig config = release.config();
         Map<String, String> documentVersions = release.documentVersions();
         Prompt1ExperimentResult result = Prompt1ExperimentResult.builder()
@@ -206,7 +237,7 @@ public class Prompt1TurnRunService {
                 .documentVersions(documentVersions)
                 .build();
         Map<String, List<String>> matrix = release.b2Matrix();
-        Run run = new Run(runId, release, ask, result, onPhase);
+        Run run = new Run(runId, release, ask, result, onPhase, basis);
         runFiles.open(runId);  // the working files are read many times per turn: keep them in memory during the run
         try {
             run.execute(files, matrix);
@@ -238,6 +269,8 @@ public class Prompt1TurnRunService {
         private final Prompt1ExperimentResult result;
         private final Prompt1TurnMessages.Sources sources;
         private final Consumer<String> onPhase;
+        /** The Prompt 1 basis of a Prompt 2 core run, or null. */
+        private final Prompt1P2Basis basis;
         private List<IntakeFile> intake = List.of();
 
         /** The SM cut per turn type (A1, A2, A3, C): the same for the turn, its corrections, repair and continuations. */
@@ -245,7 +278,9 @@ public class Prompt1TurnRunService {
 
         private String instructionsFor(String turn) {
             return smCuts.computeIfAbsent(Prompt1TurnConfig.tableKey(turn),
-                    key -> Prompt1TurnSystemMessage.forTurn(systemMessage, turn, config));
+                    key -> Prompt1TurnSystemMessage.forTurn(systemMessage, turn, config)
+                            // v08j: a core run appends the Prompt 2 part to the SM of A1 (and its repair and corrections)
+                            + (basis != null && key.equals("A1") ? basis.smAddition(config, systemMessage) : ""));
         }
 
         /** The run check (Jan's validate_run.py) after these turns, up to this step (Jan's CHECK). */
@@ -288,8 +323,10 @@ public class Prompt1TurnRunService {
             return text.length() > 6000 ? text.substring(text.length() - 6000) : text;
         }
 
-        Run(String runId, Prompt1Release release, Model ask, Prompt1ExperimentResult result, Consumer<String> onPhase) {
+        Run(String runId, Prompt1Release release, Model ask, Prompt1ExperimentResult result, Consumer<String> onPhase,
+            Prompt1P2Basis basis) {
             this.runId = runId;
+            this.basis = basis;
             this.onPhase = onPhase;
             this.config = release.config();
             this.systemMessage = release.systemMessage();
@@ -337,18 +374,31 @@ public class Prompt1TurnRunService {
             runFiles.write(runId, "observations.tsv", inventory.observations());
             runFiles.write(runId, "observation_audit.tsv", inventory.audit());
             String date = LocalDate.now(clock).toString();
+            if (basis != null) {  // v07b (Prompt 2): the intake must equal the basis run before its meanings are taken over
+                try {
+                    Prompt1P2Basis.requireTexts(config);
+                    basis.smAddition(config, systemMessage);
+                    result.getNotes().add("Prompt 1-basis " + basis.run() + ": " + basis.check(inventory.observations())
+                            + " observaties met vaste betekenissen");
+                } catch (IllegalStateException e) {
+                    throw new TurnFailedException("A1", e.getMessage());
+                }
+            }
 
             turn("A1", () -> Prompt1TurnMessages.a1(config, runId, date, inventory.manifest(), inventory.observations(),
                     sources.keys("1", Prompt1TurnMessages.A1_STEP1_KEYS), sources.keys("2", Prompt1TurnMessages.A1_STEP2_KEYS),
-                    doc18Part("A1")), answer -> Prompt1TurnAnswers.ingest(config, "A1", answer, files()));
+                    doc18Part("A1"), basis), answer -> Prompt1TurnAnswers.ingest(config, "A1", answer, files(), basis));
 
-            turn("A2", () -> Prompt1TurnMessages.a2(config, runId, files(), sources, doc18Part("A2")), answer -> {
-                Ingested ingested = Prompt1TurnAnswers.ingest(config, "A2", answer, files());
-                return withMembership(ingested, missing -> Prompt1TurnAnswers.membershipMissing(missing));
-            });
+            Function<String, Ingested> a2 = answer -> withMembership(Prompt1TurnAnswers.ingest(config, "A2", answer, files(), basis),
+                    missing -> Prompt1TurnAnswers.membershipMissing(missing));
+            if (!takenOver("A2", a2)) {
+                turn("A2", () -> Prompt1TurnMessages.a2(config, runId, files(), sources, doc18Part("A2"), basis), a2);
+            }
 
             // v09i (SM v0.151): turn A2v, the cell check of the decisive cells; none → the backend answers, no model call
-            List<Prompt1CellCheck.Cell> cells = Prompt1CellCheck.targets(config.ies(), files(), elemTexts());
+            // (a core run looks only at the FTFs that new content changed, v08)
+            List<Prompt1CellCheck.Cell> cells = Prompt1CellCheck.targets(config.ies(), files(), elemTexts(),
+                    basis == null ? null : new HashSet<>(basis.deltaFtfs(files())));
             Function<String, Ingested> a2v = answer -> withMembership(Prompt1CellCheck.ingest(config, answer, files(), cells),
                     missing -> new RefusedException("derive_ie_candidates reports missing cells after the cell check: "
                             + String.join(", ", missing.subList(0, Math.min(60, missing.size())))));
@@ -360,8 +410,10 @@ public class Prompt1TurnRunService {
                 turn("A2v", () -> Prompt1TurnMessages.a2v(config, runId, files(), cells, elemTexts(), sources, doc18Part("A2v")), a2v);
             }
 
-            turn("A3", () -> Prompt1TurnMessages.a3(config, runId, files(), sources, doc18Part("A3")),
-                    answer -> Prompt1TurnAnswers.ingest(config, "A3", answer, files()));
+            Function<String, Ingested> a3 = answer -> Prompt1TurnAnswers.ingest(config, "A3", answer, files(), basis);
+            if (!takenOver("A3", a3)) {
+                turn("A3", () -> Prompt1TurnMessages.a3(config, runId, files(), sources, doc18Part("A3")), a3);
+            }
 
             Prompt1TurnRules.Selection selection;
             List<String> hetas;
@@ -486,20 +538,85 @@ public class Prompt1TurnRunService {
             log.info("Prompt 1 turn run {}: B by the backend, evidence basis {} meanings", runId, rows);
         }
 
-        /** All C prompts first (their key reads are logged in order), then the calls in parallel, then ingest in order. */
-        private void runCTurns(List<String> hetas) {
-            phase("C");
-            Map<String, String> prompts = new LinkedHashMap<>();
-            Map<String, List<String>> signals = new HashMap<>();
-            Map<String, String> names = new HashMap<>();
+        /**
+         * v08 (Prompt 2 core run): a turn with nothing new to judge is answered from the basis run without a model call.
+         * Returns whether it was.
+         */
+        private boolean takenOver(String turn, Function<String, Ingested> ingest) {
+            String answer = basis == null ? null : basis.takeover(config, turn, files());
+            if (answer == null) {
+                return false;
+            }
+            phase(turn);
+            result.getNotes().add(turn + ": geen modelaanroep nodig; de Prompt 1-oordelen blijven gelden");
+            ingestWithCorrections(turn, "", new Answer(answer, null, null), ingest);
+            return true;
+        }
+
+        /** The ingest of one C turn, with the rules the server reads from R3 itself (no retrieval log). */
+        private Function<String, Ingested> cIngest(String heta) {
+            List<KeyText> r3 = Prompt1SourcePackageService.readKeys(documents, List.of("R3:" + heta + ".5.2", "R3:" + heta + ".2"));
+            List<String> signals = r3.get(0).found() ? Prompt1TurnRules.r3Signals(r3.get(0).content()) : List.of();
+            String name = Prompt1TurnOutput.r3HetaName(heta, r3.get(1).text());
+            return text -> Prompt1TurnAnswers.ingestC(config, heta, text, files(), signals, name, basis);
+        }
+
+        /**
+         * A C turn answered from the basis run (v08): its message is still made, so that the HETA's Step 9 keys, which
+         * carry the kept judgement, are logged; the prompt is not stored and no model is asked.
+         */
+        private void cFromBasis(String heta, String answer) {
+            Prompt1TurnMessages.c(config, runId, heta, files(), sources, basis);
+            ingestWithCorrections("C_" + heta, "", new Answer(answer, null, null), cIngest(heta));
+        }
+
+        /**
+         * A core run first keeps the HETAs whose inputs equal the basis run, then lets one screening turn decide which
+         * of the others the new evidence could change (v08c); the rest keep their Prompt 1 judgement.
+         */
+        private List<String> cTurnsOfCoreRun(List<String> hetas) {
+            List<String> todo = new ArrayList<>(hetas);
             for (String heta : hetas) {
-                String prompt = Prompt1TurnMessages.c(config, runId, heta, files(), sources);
+                String answer = basis.takeover(config, "C_" + heta, files());
+                if (answer != null) {
+                    result.getNotes().add("C_" + heta + ": geen modelaanroep nodig; het Prompt 1-oordeel blijft gelden");
+                    cFromBasis(heta, answer);
+                    todo.remove(heta);
+                }
+            }
+            List<Map<String, String>> fresh = todo.isEmpty() ? List.of() : basis.screenNew(files());
+            if (!fresh.isEmpty()) {
+                String prompt = basis.screen(config, runId, files(), fresh);
+                runFiles.writePrompt(runId, "C_screen.txt", prompt);
+                Answer screening = ask.ask("C_screen", "C_screen", instructionsFor("C_screen"), prompt, null);
+                result.getCalls().add(screening.usage());
+                runFiles.writeAnswer(runId, "antwoord_C_screen.txt", screening.text());
+                Prompt1P2Basis.Screened screened = Prompt1P2Basis.screenResult(screening.text(), todo);
+                result.getNotes().add("C: " + screened.note());
+                for (String heta : List.copyOf(todo)) {
+                    if (!screened.reassess().contains(heta)) {
+                        cFromBasis(heta, basis.cAnswer(heta));
+                        todo.remove(heta);
+                    }
+                }
+            }
+            return todo;
+        }
+
+        /** All C prompts first (their key reads are logged in order), then the calls in parallel, then ingest in order. */
+        private void runCTurns(List<String> candidates) {
+            phase("C");
+            List<String> hetas = basis == null ? candidates : cTurnsOfCoreRun(candidates);
+            if (hetas.isEmpty()) {
+                return;
+            }
+            Map<String, String> prompts = new LinkedHashMap<>();
+            Map<String, Function<String, Ingested>> ingests = new HashMap<>();
+            for (String heta : hetas) {
+                String prompt = Prompt1TurnMessages.c(config, runId, heta, files(), sources, basis);
                 prompts.put(heta, prompt);
                 runFiles.writePrompt(runId, "C_" + heta + ".txt", prompt);
-                // the server rules read R3 themselves (no retrieval log): the signal list and the HETA name (12.4)
-                List<KeyText> r3 = Prompt1SourcePackageService.readKeys(documents, List.of("R3:" + heta + ".5.2", "R3:" + heta + ".2"));
-                signals.put(heta, r3.get(0).found() ? Prompt1TurnRules.r3Signals(r3.get(0).content()) : List.of());
-                names.put(heta, Prompt1TurnOutput.r3HetaName(heta, r3.get(1).text()));
+                ingests.put(heta, cIngest(heta));
             }
             String instructions = instructionsFor("C");
             ExecutorService pool = Executors.newFixedThreadPool(Math.max(1, Math.min(cConcurrency, hetas.size())), task -> {
@@ -524,8 +641,7 @@ public class Prompt1TurnRunService {
                     }
                     result.getCalls().add(answer.usage());
                     String turn = "C_" + heta;
-                    ingestWithCorrections(turn, prompts.get(heta), answer,
-                            text -> Prompt1TurnAnswers.ingestC(config, heta, text, files(), signals.get(heta), names.get(heta)));
+                    ingestWithCorrections(turn, prompts.get(heta), answer, ingests.get(heta));
                 }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();

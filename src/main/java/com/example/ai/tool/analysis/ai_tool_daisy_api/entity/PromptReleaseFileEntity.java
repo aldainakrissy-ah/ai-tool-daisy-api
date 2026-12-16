@@ -8,9 +8,9 @@ import lombok.NoArgsConstructor;
 
 /**
  * One file of a release. The content of the prompt files (system message, doc 18, schema, B2 matrix, turn
- * configuration) is stored here; a reference document is stored in the knowledge tables instead, so its row
- * here has no content, only its code, version and hash. The content is confidential: it is never logged and
- * never returned by the API.
+ * configuration; for Prompt 2 also its answer contracts, schemas and documents, kept whole) is stored here; a
+ * Prompt 1 reference document is stored in the knowledge tables instead, so its row here has no content, only its
+ * code, version and hash. The content is confidential: it is never logged and never returned by the API.
  */
 @Data
 @Entity

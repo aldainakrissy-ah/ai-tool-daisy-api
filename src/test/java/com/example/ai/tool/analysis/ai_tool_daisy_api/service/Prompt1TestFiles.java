@@ -1,5 +1,7 @@
 package com.example.ai.tool.analysis.ai_tool_daisy_api.service;
 
+import com.example.ai.tool.analysis.ai_tool_daisy_api.entity.Prompt1RunFileEntity;
+import com.example.ai.tool.analysis.ai_tool_daisy_api.repository.Prompt1RunFileRepository;
 import com.example.ai.tool.analysis.ai_tool_daisy_api.service.Prompt1ExperimentService.IntakeFile;
 import com.example.ai.tool.analysis.phase_two_api.pojo.QuestionnaireDto;
 import com.fasterxml.jackson.databind.DeserializationFeature;
@@ -12,8 +14,10 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * Jan's release files for the tests. They are confidential, so they are not in the repository: the tests read the
@@ -87,6 +91,31 @@ final class Prompt1TestFiles {
             }
         }
         return files;
+    }
+
+    /** A working-file repository that keeps the files in a map (run ID + "/" + name → file). */
+    static Prompt1RunFileRepository repository(Map<String, Prompt1RunFileEntity> stored) {
+        Prompt1RunFileRepository repository = org.mockito.Mockito.mock(Prompt1RunFileRepository.class);
+        org.mockito.Mockito.when(repository.findByRunIdAndName(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString()))
+                .thenAnswer(call -> Optional.ofNullable(stored.get(call.getArgument(0) + "/" + call.getArgument(1))));
+        org.mockito.Mockito.when(repository.upsert(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any())).thenAnswer(call -> {
+            stored.put(call.getArgument(0) + "/" + call.getArgument(1), Prompt1RunFileEntity.builder()
+                    .runId(call.getArgument(0)).name(call.getArgument(1)).content(call.getArgument(2))
+                    .updatedAt(call.getArgument(3)).build());
+            return 1;
+        });
+        org.mockito.Mockito.when(repository.findNamesOfRun(org.mockito.ArgumentMatchers.anyString())).thenAnswer(call -> stored.values().stream()
+                .filter(file -> file.getRunId().equals(call.getArgument(0))).map(file -> file.getName()).sorted().toList());
+        org.mockito.Mockito.when(repository.findByRunIdOrderByNameAsc(org.mockito.ArgumentMatchers.anyString())).thenAnswer(call -> stored.values().stream()
+                .filter(file -> file.getRunId().equals(call.getArgument(0)))
+                .sorted(Comparator.comparing(file -> file.getName())).toList());
+        org.mockito.Mockito.when(repository.findByRunIdAndNameNotLikeOrderByNameAsc(org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.anyString())).thenAnswer(call -> stored.values().stream()
+                .filter(file -> file.getRunId().equals(call.getArgument(0))
+                        && !file.getName().startsWith(call.<String>getArgument(1).replace("%", "")))
+                .sorted(Comparator.comparing(file -> file.getName())).toList());
+        return repository;
     }
 
     /** A mapper that ignores unknown fields, as the questionnaire definition has more than its DTOs. */

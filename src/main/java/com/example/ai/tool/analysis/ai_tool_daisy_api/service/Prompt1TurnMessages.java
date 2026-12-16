@@ -40,18 +40,35 @@ public final class Prompt1TurnMessages {
      */
     public static String a1(Prompt1TurnConfig config, String runLabel, String runDate, String manifest,
                             String observations, List<KeyText> step1Keys, List<KeyText> step2Keys, List<String> doc18Part) {
+        return a1(config, runLabel, runDate, manifest, observations, step1Keys, step2Keys, doc18Part, null);
+    }
+
+    /**
+     * Turn A1; in a Prompt 2 core run ({@code basis} not null, Jan's v08) with the core-run instruction, only the
+     * observations of the new source(s), the module interpretations of the measurements and the closed Steps 1–3.
+     */
+    static String a1(Prompt1TurnConfig config, String runLabel, String runDate, String manifest, String observations,
+                     List<KeyText> step1Keys, List<KeyText> step2Keys, List<String> doc18Part, Prompt1P2Basis basis) {
         List<String> nulls = Prompt1Tsv.rows(observations).stream()
                 .filter(row -> Prompt1TurnInventory.isNullField(row))
                 .map(row -> row.get("observation_id")).toList();
+        Prompt1P2Basis.A1 core = basis == null ? null : basis.a1(config, observations);
         String intro = config.text("a1");
         if (!nulls.isEmpty()) {
             intro += config.text("a1Nulls", Map.of("nulls", String.join(", ", nulls)));
+        }
+        if (core != null) {  // Jan's core run replaces the instruction (the empty-fields sentence included)
+            intro = core.instruction();
         }
         intro += config.text("a1Fixed"); // v08d: the columns the backend fills by fixed rules
         List<String> parts = new ArrayList<>(List.of(intro, "CURRENT_RUN_DATE: " + runDate, "",
                 "=== CLOSED STEP 0 INVENTORY (server) ==="));
         parts.add(filesBlock("manifest.tsv", manifest));
-        parts.add(filteredBlock("observations.tsv", observations, row -> !Prompt1TurnInventory.isNullField(row)));
+        Predicate<Map<String, String>> sent = row -> !Prompt1TurnInventory.isNullField(row);
+        parts.add(filteredBlock("observations.tsv", observations, core == null ? sent : sent.and(basis.newSource())));
+        if (core != null) {
+            parts.addAll(core.parts());
+        }
         parts.add("");
         parts.add("=== STEP 1 KEYS ===");
         parts.addAll(keysBlock(config, step1Keys));
@@ -73,10 +90,21 @@ public final class Prompt1TurnMessages {
     /** Turn A2 (Step 4): the closed Steps 1–3 in play, the R4 lookup, and per IE its R4:01 and R5:ELEM keys. */
     public static String a2(Prompt1TurnConfig config, String runLabel, Map<String, String> files, Sources sources,
                             List<String> doc18Part) {
-        // v09s: the referent of a complaint_thread / QUESTION_STRUCTURE link (also in A2v)
-        List<String> parts = new ArrayList<>(List.of(config.text("a2") + config.text("a2Referent") + config.text("trimNote"), "",
-                "=== CLOSED STEPS 1–3 ==="));
-        parts.addAll(closedSteps1To3(files));
+        return a2(config, runLabel, files, sources, doc18Part, null);
+    }
+
+    /** Turn A2; in a Prompt 2 core run only the FTFs that new content changed, with their closed Step 4 rows (v08). */
+    static String a2(Prompt1TurnConfig config, String runLabel, Map<String, String> files, Sources sources,
+                     List<String> doc18Part, Prompt1P2Basis basis) {
+        List<String> parts = new ArrayList<>();
+        if (basis != null) {
+            parts.addAll(basis.a2(config, files));
+        } else {
+            // v09s: the referent of a complaint_thread / QUESTION_STRUCTURE link (also in A2v)
+            parts.addAll(List.of(config.text("a2") + config.text("a2Referent") + config.text("trimNote"), "",
+                    "=== CLOSED STEPS 1–3 ==="));
+            parts.addAll(closedSteps1To3(files));
+        }
         parts.addAll(List.of("", "=== STEP 4: R4 LOOKUP ===", text(sources.r4Lookup("4"))));
         // every IE's two keys in one read (one retrieval-log write), in the same order as one read per IE
         List<String> keys = new ArrayList<>();
@@ -206,6 +234,12 @@ public final class Prompt1TurnMessages {
      */
     public static String c(Prompt1TurnConfig config, String runLabel, String heta, Map<String, String> files,
                            Sources sources) {
+        return c(config, runLabel, heta, files, sources, null);
+    }
+
+    /** Turn C; in a Prompt 2 core run with the closed Prompt 1 judgement of the HETA (v08). */
+    static String c(Prompt1TurnConfig config, String runLabel, String heta, Map<String, String> files, Sources sources,
+                    Prompt1P2Basis p2) {
         List<Map<String, String>> candidates = Prompt1Tsv.rows(file(files, "a3_candidates.tsv"));
         if (candidates.stream().noneMatch(row -> heta.equals(row.get("heta_ref")))) {
             throw new IllegalStateException(heta + " is not in a3_candidates.tsv");
@@ -260,6 +294,9 @@ public final class Prompt1TurnMessages {
         lines.addAll(List.of("", "STEP 9 KEYS (R3 v06, retrieved by the backend)"));
         for (String text : keysBlock(config, keyTexts)) {
             lines.add("\n" + text);
+        }
+        if (p2 != null) {
+            lines.addAll(p2.cClosed(config, heta, files));
         }
         KeyText signalSection = keyTexts.get(keyTexts.size() - 1);
         List<String> signals = signalSection.found() ? Prompt1TurnRules.r3Signals(signalSection.content()) : List.of();
@@ -366,7 +403,7 @@ public final class Prompt1TurnMessages {
         out.addAll(List.of("", "=== CLOSED INPUT THAT CONCERNS THESE IDs ==="));
         String section = "";
         boolean keepSection = false;
-        for (String line : promptText.split("\n", -1)) {
+        for (String line : Prompt2Py.splitLines(promptText)) {  // Jan: prompt_text.splitlines()
             if (line.startsWith("=== ")) {
                 section = line;
                 keepSection = line.startsWith("=== WORKING-FILE FORMAT") || (turn.equals("A2") && namedIes.stream()
