@@ -201,7 +201,7 @@ class Prompt2ModulesReplayTest {
             } catch (IOException e) {
                 throw new AssertionError("no recorded answer for " + label);
             }
-        }, release.texts());
+        }, release.texts(), 6);  // A4a's turns 6 at once, the server default
     }
 
     /** Jan's files of the module (those {@code ofModule} names) are exactly ours, byte for byte. */

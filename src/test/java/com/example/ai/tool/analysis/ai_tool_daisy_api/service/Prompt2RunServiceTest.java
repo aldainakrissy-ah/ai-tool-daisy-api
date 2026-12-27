@@ -208,7 +208,7 @@ class Prompt2RunServiceTest {
 
         assertEquals(Status.FAILED, run.getStatus());
         assertEquals("modules: A4a invalid_not_locked; see their _controle.txt files", run.getError());
-        assertEquals("A4d", run.getCurrentStep());
+        assertEquals("A4a", run.getCurrentStep());  // A4a–A4d run at once under the first one's step
         assertEquals(Map.of("A4a", "invalid_not_locked", "A4b", "locked_not_present", "A4c", "locked_not_present",
                 "A4d", "locked_valid"), new ObjectMapper().convertValue(MAPPER.readTree(run.getModules()), Map.class));
         verify(runFiles).write("r1", "modules/A4a.json", "{}");
@@ -216,6 +216,42 @@ class Prompt2RunServiceTest {
         verifyNoInteractions(turnRunService);
         assertEquals(0L, run.getInputTokens());
         assertTrue(run.getFinishedAt() != null);
+    }
+
+    @Test
+    void withParallelModulesOffTheModulesRunOneAfterTheOtherWithTheSameOutcome() throws Exception {
+        service.parallelModules = false;
+        Prompt2RunEntity run = queued();
+        when(modules.a4a(any(), any(), any())).thenReturn(outcome("A4a", "invalid_not_locked"));
+        when(modules.a4b(any(), any(), any())).thenReturn(outcome("A4b", "locked_not_present"));
+        when(modules.a4d(any(), any(), any())).thenReturn(outcome("A4d", "locked_valid"));
+
+        service.execute("r1", work(Prompt2ClientInput.of("Test", List.of())));
+
+        assertEquals("modules: A4a invalid_not_locked; see their _controle.txt files", run.getError());
+        assertEquals("A4d", run.getCurrentStep());  // each module under its own step
+        assertEquals(Map.of("A4a", "invalid_not_locked", "A4b", "locked_not_present", "A4c", "locked_not_present",
+                "A4d", "locked_valid"), new ObjectMapper().convertValue(MAPPER.readTree(run.getModules()), Map.class));
+    }
+
+    @Test
+    void aMissingReferenceKeyOfAModuleIsNotedOnTheRun() throws Exception {
+        Prompt2RunEntity run = queued();
+        when(modules.a4a(any(), any(), any())).thenAnswer(call -> {
+            ((Prompt2Turns) call.getArgument(2)).missing("07:fss");
+            return outcome("A4a", "invalid_not_locked");
+        });
+        when(modules.a4b(any(), any(), any())).thenReturn(outcome("A4b", "locked_not_present"));
+        when(modules.a4d(any(), any(), any())).thenAnswer(call -> {
+            ((Prompt2Turns) call.getArgument(2)).missing("23:1.1");
+            return outcome("A4d", "locked_valid");
+        });
+
+        service.execute("r1", work(Prompt2ClientInput.of("Test", List.of())));
+
+        List<String> notes = MAPPER.readValue(run.getNotes(), new com.fasterxml.jackson.core.type.TypeReference<List<String>>() {
+        });
+        assertTrue(notes.contains("retrieval: 2 key(s) not found: 07:fss, 23:1.1"), notes.toString());
     }
 
     @Test

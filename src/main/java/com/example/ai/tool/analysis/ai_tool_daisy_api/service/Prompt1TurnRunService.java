@@ -251,8 +251,25 @@ public class Prompt1TurnRunService {
         } finally {
             runFiles.close(runId);
         }
+        String missing = missingKeysNote(run.missingKeys);
+        if (missing != null) {
+            result.getNotes().add(missing);
+        }
         result.setTotal(Prompt1ExperimentService.total(result.getCalls()));
         return result;
+    }
+
+    /**
+     * The run note for reference keys that were looked up and not found (each key once, in lookup order; key IDs
+     * only, never content), or null when every key was found. Prompt 1 and Prompt 2 runs write the same note.
+     */
+    static String missingKeysNote(List<String> keys) {
+        List<String> distinct;
+        synchronized (keys) {
+            distinct = keys.stream().distinct().toList();
+        }
+        return distinct.isEmpty() ? null
+                : "retrieval: " + distinct.size() + " key(s) not found: " + String.join(", ", distinct);
     }
 
     /** The state of one turn-based run. */
@@ -272,6 +289,8 @@ public class Prompt1TurnRunService {
         /** The Prompt 1 basis of a Prompt 2 core run, or null. */
         private final Prompt1P2Basis basis;
         private List<IntakeFile> intake = List.of();
+        /** Reference keys looked up and not found (key IDs only), in lookup order. */
+        private final List<String> missingKeys = java.util.Collections.synchronizedList(new ArrayList<>());
 
         /** The SM cut per turn type (A1, A2, A3, C): the same for the turn, its corrections, repair and continuations. */
         private final Map<String, String> smCuts = new java.util.concurrent.ConcurrentHashMap<>();
@@ -340,6 +359,7 @@ public class Prompt1TurnRunService {
                 public List<KeyText> keys(String step, List<String> keys) {
                     List<KeyText> texts = Prompt1SourcePackageService.readKeys(documents, keys);
                     runFiles.logRetrievals(runId, step, texts.stream().map(key -> retrieval(key)).toList());
+                    texts.stream().filter(key -> !key.found()).forEach(key -> missingKeys.add(key.key()));
                     return texts;
                 }
 
@@ -348,6 +368,9 @@ public class Prompt1TurnRunService {
                     KeyText lookup = Prompt1SourcePackageService.r4Lookup(documents);
                     runFiles.logRetrieval(runId, step, "section=" + lookup.key().substring("R4:".length()),
                             lookup.fileName(), lookup.found() ? lookup.key() : "ERROR: not found");
+                    if (!lookup.found()) {
+                        missingKeys.add(lookup.key());
+                    }
                     return lookup;
                 }
             };

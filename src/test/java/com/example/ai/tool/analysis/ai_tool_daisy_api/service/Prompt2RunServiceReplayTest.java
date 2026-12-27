@@ -46,8 +46,19 @@ class Prompt2RunServiceReplayTest {
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final String ISABELL = "ISABELL_TEST_01";
 
+    /**
+     * In parallel (A4a–A4d at once, A4a's turns 6 at once: the defaults) and one after the other (Jan's order): each
+     * gives Jan's files, and both make the same calls in the same order.
+     */
     @Test
     void isabellsWholeRunGivesJansFinalRun02() throws Exception {
+        List<String> parallel = replay(true, 6);
+        List<String> sequential = replay(false, 1);
+        assertEquals(sequential, parallel, "the same calls in the same order");
+    }
+
+    /** The whole run, checked against Jan's files; returns the labels of its calls in the order they are listed. */
+    private List<String> replay(boolean parallelModules, int turnConcurrency) throws Exception {
         Path sources = Prompt1TestFiles.dir("KNOWLEDGE_MARKDOWN_DIR");
         Prompt1Release prompt1Release = Prompt1TestFiles.release(sources, Map.of());
         Assumptions.assumeTrue(prompt1Release.config().texts().keySet().containsAll(Prompt1P2Basis.TEXTS),
@@ -112,10 +123,12 @@ class Prompt2RunServiceReplayTest {
         ReflectionTestUtils.setField(modules, "model", "gpt-6.1-terra");
         ReflectionTestUtils.setField(modules, "effort", "medium");
         ReflectionTestUtils.setField(modules, "maxOutputTokens", 32000L);
+        ReflectionTestUtils.setField(modules, "turnConcurrency", turnConcurrency);
 
         Prompt2RunService service = new Prompt2RunService(releases, prompt1Releases, inputBuilder, intakeBuilder, modules,
                 Prompt2TestFiles.turnRunService(caller, sources, runFiles, core), runFiles, prompt1Runs, runs, MAPPER,
                 task -> task.run());
+        service.parallelModules = parallelModules;
         Prompt2Turns.ModuleRun a4c = Prompt2TestFiles.janModule(moduleRuns.get(0), "A4c");
         service.a4c = input -> a4c;
         Iterator<String> ids = List.of("p2_e2e", "p2_run02").iterator();
@@ -167,7 +180,13 @@ class Prompt2RunServiceReplayTest {
         });
         assertEquals(List.of(), notes.stream().filter(note -> note.startsWith("LET OP") || note.startsWith("A4c")).toList(),
                 "no warnings: every measurement reference has its module output, A4c came from Jan's run");
-        System.out.printf("Prompt 2 run replay: %d model calls, %d files stored, %d module files equal to Jan's%n", calls.size(), files.size(), compared);
+        assertEquals(List.of(), notes.stream().filter(note -> note.startsWith("retrieval:")).toList(),
+                "every reference key the run looked up was found");
+        System.out.printf("Prompt 2 run replay (parallel modules %s, turns %d at once): %d model calls, %d files stored, "
+                + "%d module files equal to Jan's%n", parallelModules, turnConcurrency, calls.size(), files.size(), compared);
+        List<String> labels = new java.util.ArrayList<>();
+        calls.forEach(call -> labels.add(call.path("call").asText()));
+        return labels;
     }
 
     private static int firstDifference(String a, String b) {

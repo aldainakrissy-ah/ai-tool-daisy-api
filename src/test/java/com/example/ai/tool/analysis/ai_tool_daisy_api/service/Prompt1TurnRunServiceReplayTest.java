@@ -38,6 +38,8 @@ class Prompt1TurnRunServiceReplayTest {
     /** Measurement (clean-up pass 6a): the working-file repository and every source-key lookup of a run. */
     private Prompt1RunFileRepository repository;
     private final java.util.concurrent.atomic.AtomicInteger keyLookups = new java.util.concurrent.atomic.AtomicInteger();
+    /** Document codes a test hides, so their keys are not found. */
+    private final Set<String> hidden = ConcurrentHashMap.newKeySet();
     private Prompt1TurnRunService service;
     private Prompt1Release release;
     private final Map<String, Prompt1RunFileEntity> stored = new ConcurrentHashMap<>();
@@ -52,7 +54,7 @@ class Prompt1TurnRunServiceReplayTest {
             @Override
             public DocumentSections get(Object code) {  // one call per key read (readKeys looks up the document per key)
                 keyLookups.incrementAndGet();
-                return super.get(code);
+                return hidden.contains(code) ? null : super.get(code);
             }
         };
 
@@ -148,6 +150,8 @@ class Prompt1TurnRunServiceReplayTest {
         assertTrue(runFiles.has(run, "prompts/C_22.27.txt"));
         String finalCheck = result.getNotes().stream().filter(note -> note.startsWith("check of the whole run: ")).findFirst().orElseThrow();
         assertTrue(finalCheck.startsWith("check of the whole run: compleet"), finalCheck);
+        assertEquals(List.of(), result.getNotes().stream().filter(note -> note.startsWith("retrieval:")).toList(),
+                "every key Jan's run reads is found");
         System.out.println("run check (validate_run.py port): " + finalCheck.substring(0, Math.min(80, finalCheck.length())));
         result.getNotes().stream().filter(note -> note.contains("warning(s)")).forEach(note -> System.out.println("  " + note));
         long keyReads = runFiles.require(run, "retrieval_log.tsv").lines().count() - 1;
@@ -169,6 +173,20 @@ class Prompt1TurnRunServiceReplayTest {
                 calls.values().stream().mapToLong(n -> n).sum(), keyLookups.get(), keyReads);
         System.out.printf("Replay through the runner: %d model calls, %d working files identical to Jan's, the backend's "
                 + "D answer, output_controle.json and output.json identical, %d key reads logged%n", labels.size(), compared.size(), keyReads);
+    }
+
+    @Test
+    void keysThatAreNotFoundAreNotedOnTheRun() throws Exception {
+        hidden.add("R5");
+        Prompt1ExperimentResult result = service.run("run-missing", klaas(), release, recorded(new CopyOnWriteArrayList<>(), Map.of()));
+
+        String note = result.getNotes().stream().filter(n -> n.startsWith("retrieval: ")).findFirst().orElseThrow();
+        List<String> keys = List.of(note.substring(note.indexOf("not found: ") + "not found: ".length()).split(", "));
+        assertFalse(keys.isEmpty());
+        assertTrue(keys.stream().allMatch(key -> key.startsWith("R5:ELEM:")), note);
+        assertEquals(keys.size(), keys.stream().distinct().count(), "each key once");
+        assertTrue(runFiles.require("run-missing", "prompts/A2.txt").contains("[" + keys.get(0) + "] NOT FOUND"),
+                "the model still gets the same NOT FOUND text");
     }
 
     @Test

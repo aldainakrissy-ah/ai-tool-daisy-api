@@ -28,6 +28,10 @@ public class Prompt2ModuleService {
     @Value("${prompt2.max-output-tokens:32000}")
     private long maxOutputTokens;
 
+    /** Independent turns of one module (A4a's questionnaires) at most this many at once; 1 = one after the other. */
+    @Value("${prompt2.turn-concurrency:6}")
+    private int turnConcurrency = 6;
+
     public Prompt2ModuleService(Prompt1OpenAiCaller caller) {
         this.caller = caller;
     }
@@ -42,7 +46,7 @@ public class Prompt2ModuleService {
 
     /** Turns that ask the live model; one per run, so its usage list covers the run's module turns. */
     Prompt2Turns turns(Prompt2Release release) {
-        return new Prompt2Turns(liveAsker(), release.texts());
+        return new Prompt2Turns(liveAsker(), release.texts(), turnConcurrency);
     }
 
     /** Module A4a over the client's questionnaires, in the order of the client input. */

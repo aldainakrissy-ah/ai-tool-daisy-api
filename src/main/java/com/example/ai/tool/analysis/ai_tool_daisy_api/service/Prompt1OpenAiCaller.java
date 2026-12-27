@@ -51,7 +51,7 @@ public class Prompt1OpenAiCaller {
     @Value("${experiment.prompt1.turns.background:true}")
     private boolean background;
 
-    @Value("${experiment.prompt1.turns.poll-seconds:15}")
+    @Value("${experiment.prompt1.turns.poll-seconds:3}")
     private long pollSeconds;
 
     @Value("${experiment.prompt1.turns.max-minutes:45}")
@@ -184,14 +184,22 @@ public class Prompt1OpenAiCaller {
 
     private Response createInBackground(String turn, String label, ResponseCreateParams params) {
         RequestOptions network = RequestOptions.builder().timeout(Duration.ofSeconds(120)).build();
+        long started = System.currentTimeMillis();
+        java.util.concurrent.atomic.AtomicInteger checks = new java.util.concurrent.atomic.AtomicInteger();
         Response first = client.responses().create(params.toBuilder().background(true).build(), network);
-        Response done = poll(turn, first, response -> client.responses().retrieve(response.id(), network),
+        Response done = poll(turn, first, response -> {
+                    checks.incrementAndGet();
+                    return client.responses().retrieve(response.id(), network);
+                },
                 response -> response.status().map(status -> status.asString()).orElse("queued"),
                 response -> client.responses().cancel(response.id()),
                 pollSeconds * 1000L, maxMinutes * 60_000L, () -> System.currentTimeMillis(),
                 millis -> Thread.sleep(millis),
                 minutes -> log.info("Prompt 1 turn {}: waiting for the answer ({} min)", label, minutes));
         String status = done.status().map(s -> s.asString()).orElse("");
+        // the model's own time is the wait minus at most one poll interval (the SDK gives no completed_at)
+        log.info("Prompt 1 turn {}: {} after {} s, {} status check(s) every {} s", label, status,
+                (System.currentTimeMillis() - started) / 1000, checks.get(), pollSeconds);
         if (status.equals("failed") || status.equals("cancelled")) {
             throw new IllegalStateException("background response " + status
                     + done.error().map(error -> ": " + error.message()).orElse(""));
