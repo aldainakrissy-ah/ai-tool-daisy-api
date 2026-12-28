@@ -12,6 +12,11 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.function.Function;
 import java.util.regex.Pattern;
 
@@ -71,18 +76,126 @@ final class Prompt2Turns {
     record Result(JsonNode answer, List<String> problems, List<String> warnings, String lock) {
     }
 
+    /** A turn run by {@link #runAll}: its checked answer and its own turn files, in the order they were written. */
+    record Outcome(Result result, Map<String, String> files) {
+    }
+
     private final Asker asker;
     private final Prompt2Texts wording;
+    /** At most this many turns of one {@link #runAll} at once; 1 runs them one after the other. */
+    private final int concurrency;
     private final List<CallUsage> usages = new ArrayList<>();
+    /** Reference keys a module looked up and did not find (key IDs only), in the order they were looked up. */
+    private final List<String> missingKeys = new ArrayList<>();
 
     Prompt2Turns(Asker asker, Prompt2Texts wording) {
+        this(asker, wording, 1);
+    }
+
+    Prompt2Turns(Asker asker, Prompt2Texts wording, int concurrency) {
         this.asker = asker;
         this.wording = wording;
+        this.concurrency = Math.max(1, concurrency);
     }
 
     /** The usage of every model call so far. */
     List<CallUsage> usages() {
         return usages;
+    }
+
+    /** The reference keys not found so far. */
+    List<String> missingKeys() {
+        return missingKeys;
+    }
+
+    /** Notes a reference key that was looked up and not found (its ID, never its content). */
+    void missing(String key) {
+        missingKeys.add(key);
+    }
+
+    /** A child for work on another thread: the same asker, wording and concurrency, its own usages and missing keys. */
+    Prompt2Turns fork() {
+        return new Prompt2Turns(asker, wording, concurrency);
+    }
+
+    /** Adds the children's usages and missing keys, in the order of the list (the order a sequential run has). */
+    void join(List<Prompt2Turns> children) {
+        children.forEach(child -> {
+            usages.addAll(child.usages);
+            missingKeys.addAll(child.missingKeys);
+        });
+    }
+
+    /**
+     * Runs independent turns (none reads another's answer; a repair continues only its own turn), at most
+     * {@code concurrency} at once. The outcomes, their files and the call usages come back in the order of
+     * {@code list}, exactly as when the turns run one after the other. With concurrency 1 they do: the first failing
+     * turn stops the rest. Otherwise every turn runs to its end, the usages of all of them are kept (they were paid),
+     * and the failure of the first failing turn in list order is thrown.
+     */
+    List<Outcome> runAll(List<Turn> list) {
+        List<Outcome> outcomes = new ArrayList<>();
+        if (concurrency <= 1 || list.size() <= 1) {
+            for (Turn turn : list) {
+                Map<String, String> files = new java.util.LinkedHashMap<>();
+                outcomes.add(new Outcome(run(turn, files), files));
+            }
+            return outcomes;
+        }
+        List<Prompt2Turns> children = new ArrayList<>();
+        List<Callable<Outcome>> tasks = new ArrayList<>();
+        for (Turn turn : list) {
+            Prompt2Turns child = fork();
+            children.add(child);
+            tasks.add(() -> {
+                Map<String, String> files = new java.util.LinkedHashMap<>();
+                return new Outcome(child.run(turn, files), files);
+            });
+        }
+        try {
+            return inOrder(tasks, concurrency, "prompt2-turn", list.get(0).label());
+        } finally {
+            join(children);
+        }
+    }
+
+    /**
+     * Runs tasks at most {@code concurrency} at once and gives their results in the order of {@code tasks}. Every task
+     * runs to its end; then the failure of the first failing task in list order is thrown (a checked one wrapped).
+     *
+     * @param label the turn or module named when the waiting thread is interrupted
+     */
+    static <T> List<T> inOrder(List<Callable<T>> tasks, int concurrency, String threadName, String label) {
+        ExecutorService pool = Executors.newFixedThreadPool(Math.max(1, Math.min(concurrency, tasks.size())), task -> {
+            Thread thread = new Thread(task, threadName);
+            thread.setDaemon(true);
+            return thread;
+        });
+        try {
+            List<Future<T>> futures = new ArrayList<>();
+            tasks.forEach(task -> futures.add(pool.submit(task)));
+            List<T> results = new ArrayList<>();
+            RuntimeException failure = null;
+            for (Future<T> future : futures) {
+                try {
+                    results.add(future.get());
+                } catch (ExecutionException e) {
+                    if (failure == null) {
+                        failure = e.getCause() instanceof RuntimeException runtime ? runtime
+                                : new IllegalStateException(e.getCause().getMessage(), e.getCause());
+                    }
+                }
+            }
+            if (failure != null) {
+                throw failure;
+            }
+            return results;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new Prompt1TurnRunService.TurnFailedException(label, "interrupted");
+        } finally {
+            pool.shutdownNow();
+        }
     }
 
     /** Runs one turn and writes its files into {@code files}. */

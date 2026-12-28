@@ -629,6 +629,9 @@ final class Prompt2A4d {
                 continue;  // no doc 23 module recognised: skipped, as in Jan's runner
             }
             String label = "A4d_" + report.fileId();
+            List<String> keys = new ArrayList<>(GENERIC_KEYS);
+            keys.add(route.docKey());
+            keys.stream().filter(k -> Prompt2Text.docKey(doc23, k) == null).forEach(k -> turns.missing(k));
             String moduleText = key(doc23, route.docKey(), wording);
             Prompt2Turns.Result result = turns.run(new Prompt2Turns.Turn(label, sm,
                     prompt(doc23, report.lab(), report.fileId(), wording), schema,

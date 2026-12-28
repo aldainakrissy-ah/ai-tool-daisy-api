@@ -157,4 +157,97 @@ class Prompt2TurnsTest {
         assertEquals("valid_no_eap", hma.path("summary_components").path("eap_validation_status").asText());
         assertEquals(8, Prompt2Turns.notPresent("A4c").path("sections").size());
     }
+
+    // ---------- independent turns in parallel ----------
+
+    /** An asker that answers by label after a random short wait; t3 first needs a repair; a label in "fail" throws. */
+    private static Prompt2Turns byLabel(int concurrency, List<String> fail) {
+        java.util.Random random = new java.util.Random();
+        return new Prompt2Turns((label, instructions, input, previous, schema) -> {
+            try {
+                Thread.sleep(random.nextInt(30));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            if (fail.contains(label)) {
+                throw new Prompt1TurnRunService.TurnFailedException(label, "API error");
+            }
+            CallUsage usage = new CallUsage();
+            usage.setCall(label);
+            String text = label.equals("t3") ? "{\"ok\": false}" : "{\"ok\": true, \"label\": \"" + label + "\"}";
+            return new Prompt2Turns.Reply(text, "id-" + label, usage);
+        }, TEXTS, concurrency);
+    }
+
+    private static List<Prompt2Turns.Turn> eightTurns() {
+        List<Prompt2Turns.Turn> list = new ArrayList<>();
+        for (int i = 0; i < 8; i++) {
+            list.add(new Prompt2Turns.Turn("t" + i, "SM", "PROMPT " + i, MAPPER.createObjectNode(), OK_CHECK, null, null));
+        }
+        return list;
+    }
+
+    @Test
+    void turnsInParallelGiveTheSameOutcomesFilesAndCallOrderAsOneAfterTheOther() {
+        Prompt2Turns sequential = byLabel(1, List.of());
+        List<Prompt2Turns.Outcome> expected = sequential.runAll(eightTurns());
+
+        for (int round = 0; round < 5; round++) {
+            Prompt2Turns parallel = byLabel(6, List.of());
+            List<Prompt2Turns.Outcome> outcomes = parallel.runAll(eightTurns());
+
+            assertEquals(expected.size(), outcomes.size());
+            for (int i = 0; i < expected.size(); i++) {
+                assertEquals(expected.get(i).result(), outcomes.get(i).result());
+                assertEquals(List.copyOf(expected.get(i).files().entrySet()), List.copyOf(outcomes.get(i).files().entrySet()));
+            }
+            assertEquals(sequential.usages().stream().map(u -> u.getCall()).toList(),
+                    parallel.usages().stream().map(u -> u.getCall()).toList());
+        }
+        // t3's repair comes right after t3, as in a sequential run
+        assertEquals(List.of("t0", "t1", "t2", "t3", "t3_repair", "t4", "t5", "t6", "t7"),
+                sequential.usages().stream().map(u -> u.getCall()).toList());
+        assertEquals(Prompt2Turns.LOCKED, expected.get(3).result().lock());
+        assertTrue(expected.get(3).files().containsKey("antwoord_t3_repair.txt"));
+    }
+
+    @Test
+    void aFailingTurnFailsLikeTheFirstFailureInOrderAndKeepsThePaidCalls() {
+        Prompt2Turns parallel = byLabel(4, List.of("t5", "t2"));
+
+        RuntimeException e = assertThrows(RuntimeException.class, () -> parallel.runAll(eightTurns()));
+
+        assertEquals("Turn t2: API error", e.getMessage());
+        // every other turn ran to its end; its calls were paid and are kept (t3 with its repair)
+        assertEquals(List.of("t0", "t1", "t3", "t3_repair", "t4", "t6", "t7"),
+                parallel.usages().stream().map(u -> u.getCall()).toList());
+
+        Prompt2Turns sequential = byLabel(1, List.of("t5", "t2"));
+        RuntimeException first = assertThrows(RuntimeException.class, () -> sequential.runAll(eightTurns()));
+        assertEquals(e.getMessage(), first.getMessage());
+        assertEquals(List.of("t0", "t1"), sequential.usages().stream().map(u -> u.getCall()).toList());
+    }
+
+    @Test
+    void joinAddsTheChildrenInListOrder() {
+        Prompt2Turns parent = byLabel(3, List.of());
+        Prompt2Turns a = parent.fork();
+        Prompt2Turns b = parent.fork();
+        b.missing("07:b");
+        b.runAll(List.of(eightTurns().get(1)));
+        a.missing("05:a");
+        a.runAll(List.of(eightTurns().get(0)));
+
+        parent.join(List.of(a, b));
+
+        assertEquals(List.of("t0", "t1"), parent.usages().stream().map(u -> u.getCall()).toList());
+        assertEquals(List.of("05:a", "07:b"), parent.missingKeys());
+    }
+
+    @Test
+    void theMissingKeysNoteNamesEachKeyOnce() {
+        assertNull(Prompt1TurnRunService.missingKeysNote(List.of()));
+        assertEquals("retrieval: 2 key(s) not found: 23:1.1, 07:fss",
+                Prompt1TurnRunService.missingKeysNote(List.of("23:1.1", "07:fss", "23:1.1")));
+    }
 }

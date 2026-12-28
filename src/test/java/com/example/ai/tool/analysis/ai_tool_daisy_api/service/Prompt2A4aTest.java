@@ -124,6 +124,21 @@ class Prompt2A4aTest {
                 Prompt2A4a.context(unit, Map.of("07", "| a | b | c |\n"), TEXTS));
     }
 
+    @Test
+    void aMissingKeyIsReportedAndThePromptTextStaysTheSame() {
+        Prompt2A4a.Unit questionnaire = new Prompt2A4a.Unit("A4a2_qest", "onbekend", List.of());
+        Prompt2A4a.Unit heta = new Prompt2A4a.Unit("A4a3_heta", "HETA-7-EST", List.of());
+        Map<String, String> documents = Map.of("07", "| a | b | c |\n", "06", "", "05", "", "R3", "");
+        List<String> missing = new java.util.ArrayList<>();
+
+        String text = Prompt2A4a.context(questionnaire, documents, TEXTS, key -> missing.add(key));
+        String hetaText = Prompt2A4a.context(heta, documents, TEXTS, key -> missing.add(key));
+
+        assertEquals(Prompt2A4a.context(questionnaire, documents, TEXTS), text);
+        assertEquals(Prompt2A4a.context(heta, documents, TEXTS), hetaText);
+        assertEquals(List.of("07:onbekend", "06:HETA-7-EST", "05:HETA-7-EST", "R3:HETA-7-EST.5.1"), missing);
+    }
+
     private static final Prompt2A4a.Unit FSS = new Prompt2A4a.Unit("A4a2_qest", "fss", List.of(json(
             "{'questions':[{'id':'1','answer':'3'},{'id':'2','answer':'4'},{'id':'3','answer':''}]}")));
 

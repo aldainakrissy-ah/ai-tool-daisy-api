@@ -12,6 +12,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeSet;
+import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -108,8 +109,14 @@ final class Prompt2A4a {
 
     /** The turn prompt, with the contract note in place of the contract (the API enforces the contract). */
     static String prompt(JsonNode questionnaire, Unit unit, Map<String, String> documents, Prompt2Texts wording) {
+        return prompt(questionnaire, unit, documents, wording, key -> { });
+    }
+
+    /** As {@link #prompt(JsonNode, Unit, Map, Prompt2Texts)}; each reference key not found is passed to {@code missing}. */
+    static String prompt(JsonNode questionnaire, Unit unit, Map<String, String> documents, Prompt2Texts wording,
+                         Consumer<String> missing) {
         return String.join("\n", List.of(wording.line(A4A_HEAD_CONTEXT),
-                context(unit, documents, wording), "",
+                context(unit, documents, wording, missing), "",
                 wording.line(A4A_HEAD_SOURCE),
                 source(questionnaire, unit, wording), "",
                 wording.line(ANSWER_CONTRACT), wording.line(CONTRACT_NOTE)));
@@ -117,14 +124,25 @@ final class Prompt2A4a {
 
     /** The doc 07 row of a questionnaire, or for a HETA module its doc 06 identity, doc 05 module and R3 pattern. */
     static String context(Unit unit, Map<String, String> documents, Prompt2Texts wording) {
+        return context(unit, documents, wording, key -> { });
+    }
+
+    /** As {@link #context(Unit, Map, Prompt2Texts)}; each reference key not found is passed to {@code missing}. */
+    static String context(Unit unit, Map<String, String> documents, Prompt2Texts wording, Consumer<String> missing) {
         if (HETA.equals(unit.submodule())) {
             String ident = hetaIdentity(documents.get("06"), unit.id());
             String module = Prompt2Text.docKey(documents.get("05"), "05:" + unit.id());
             String pattern = r3Pattern(documents.get("R3"), ident);
-            return wording.line(A4A_CONTEXT_HETA, ident != null && !ident.isEmpty() ? ident.substring(5) : wording.line(NOT_FOUND),
-                    orNotFound(module, wording), orNotFound(pattern, wording));
+            boolean identFound = ident != null && !ident.isEmpty();
+            if (!identFound) {
+                missing.accept("06:" + unit.id());
+            }
+            return wording.line(A4A_CONTEXT_HETA, identFound ? ident.substring(5) : wording.line(NOT_FOUND),
+                    orNotFound(module, "05:" + unit.id(), wording, missing),
+                    orNotFound(pattern, "R3:" + unit.id() + ".5.1", wording, missing));
         }
-        return wording.line(A4A_CONTEXT_QUESTIONNAIRE, orNotFound(Prompt2Text.doc07Row(documents.get("07"), unit.id()), wording));
+        return wording.line(A4A_CONTEXT_QUESTIONNAIRE, orNotFound(Prompt2Text.doc07Row(documents.get("07"), unit.id()),
+                "07:" + unit.id(), wording, missing));
     }
 
     /** The doc 06 line "KEY: 06:… " that ends with the HETA module's identifier; null when there is none. */
@@ -155,8 +173,12 @@ final class Prompt2A4a {
         return m.find() ? Prompt2Text.pyStrip(m.group(1)) : unit.id();
     }
 
-    private static String orNotFound(String text, Prompt2Texts wording) {
-        return text == null || text.isEmpty() ? wording.line(NOT_FOUND) : text;
+    private static String orNotFound(String text, String key, Prompt2Texts wording, Consumer<String> missing) {
+        if (text == null || text.isEmpty()) {
+            missing.accept(key);
+            return wording.line(NOT_FOUND);
+        }
+        return text;
     }
 
     /** The questions and answers as filled in; SSQ-6 part a (names of others) becomes a count. */
@@ -533,21 +555,31 @@ final class Prompt2A4a {
         Map<String, List<ObjectNode>> items = new LinkedHashMap<>();
         Map<String, List<String>> uncertainty = new LinkedHashMap<>();
         boolean locked = true;
+        // all prompts first (in the client's order), then the turns (in parallel when the setting allows), then the
+        // answers in the same order: the files and the module come out as when the turns run one after the other
+        List<Unit> order = new ArrayList<>();
+        List<Prompt2Turns.Turn> list = new ArrayList<>();
         for (JsonNode questionnaire : questionnaires) {
             for (Unit unit : units(questionnaire)) {
-                String label = "A4a_" + unit.id();
                 JsonNode backend = "ipaq-sf".equals(unit.id()) ? ipaqAnswer(questionnaire, wording) : null;
-                Prompt2Turns.Result result = turns.run(new Prompt2Turns.Turn(label, sm,
-                        prompt(questionnaire, unit, documents, wording), schema,
-                        answer -> check(answer, unit, wording), backend, null), files);
-                JsonNode answer = Prompt2Py.truthy(result.answer()) ? result.answer() : NODES.objectNode();
-                files.put(label + ".answer.json", Prompt2Py.dumps(answer));
-                locked &= Prompt2Turns.LOCKED.equals(result.lock());
-                items.computeIfAbsent(unit.submodule(), k -> new ArrayList<>()).add(item(unit, answer, documents.get("06")));
-                JsonNode uncertaintyLabel = answer.get("uncertainty_label");
-                uncertainty.computeIfAbsent(unit.submodule(), k -> new ArrayList<>())
-                        .add(uncertaintyLabel != null && uncertaintyLabel.isTextual() ? uncertaintyLabel.textValue() : "");
+                order.add(unit);
+                list.add(new Prompt2Turns.Turn("A4a_" + unit.id(), sm,
+                        prompt(questionnaire, unit, documents, wording, key -> turns.missing(key)), schema,
+                        answer -> check(answer, unit, wording), backend, null));
             }
+        }
+        List<Prompt2Turns.Outcome> outcomes = turns.runAll(list);
+        for (int i = 0; i < order.size(); i++) {
+            Unit unit = order.get(i);
+            Prompt2Turns.Result result = outcomes.get(i).result();
+            files.putAll(outcomes.get(i).files());
+            JsonNode answer = Prompt2Py.truthy(result.answer()) ? result.answer() : NODES.objectNode();
+            files.put(list.get(i).label() + ".answer.json", Prompt2Py.dumps(answer));
+            locked &= Prompt2Turns.LOCKED.equals(result.lock());
+            items.computeIfAbsent(unit.submodule(), k -> new ArrayList<>()).add(item(unit, answer, documents.get("06")));
+            JsonNode uncertaintyLabel = answer.get("uncertainty_label");
+            uncertainty.computeIfAbsent(unit.submodule(), k -> new ArrayList<>())
+                    .add(uncertaintyLabel != null && uncertaintyLabel.isTextual() ? uncertaintyLabel.textValue() : "");
         }
         String lock = locked ? Prompt2Turns.LOCKED : Prompt2Turns.NOT_LOCKED;
         ObjectNode out = module(lock, items, uncertainty);

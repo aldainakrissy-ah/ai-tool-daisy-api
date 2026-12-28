@@ -31,6 +31,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
@@ -101,6 +102,10 @@ public class Prompt2RunService {
     /** Days the Prompt 1 working files are kept (for the refusal message). */
     @Value("${prompt1.run-files.retention-days:30}")
     private int retentionDays = 30;
+
+    /** A4a–A4d at the same time (false: one after the other, as Jan's runner). The outcome is the same. */
+    @Value("${prompt2.parallel-modules:true}")
+    boolean parallelModules = true;
 
     /**
      * Module A4c (HRV) until it is ported (subtask 6, which needs the HRV PDF): not present. A replay test puts Jan's
@@ -273,6 +278,10 @@ public class Prompt2RunService {
             run.setStatus(Status.FAILED);
             run.setError(e.getClass().getSimpleName() + ": " + e.getMessage());
         }
+        String missing = Prompt1TurnRunService.missingKeysNote(turns.missingKeys());
+        if (missing != null) {
+            steps.notes.add(missing);
+        }
         List<CallUsage> calls = steps.calls();
         CallUsage total = Prompt1ExperimentService.total(calls);
         run.setInputTokens(total.getInputTokens());
@@ -317,16 +326,35 @@ public class Prompt2RunService {
             String runId = run.getId();
             Prompt2Release release = work.release();
             Map<String, Prompt2A4e.Locked> lock = new LinkedHashMap<>();
-            for (String module : Prompt2ClientInput.MODULES) {
-                step(module);
-                Prompt2Turns.ModuleRun outcome = switch (module) {
-                    case "A4a" -> moduleService.a4a(work.input(), release, turns);
-                    case "A4b" -> moduleService.a4b(work.input(), release, turns);
-                    case "A4c" -> a4c(work.input());
-                    default -> moduleService.a4d(work.input(), release, turns);
-                };
-                module(module, outcome);
-                lock.put(module, new Prompt2A4e.Locked(runId, outcome));
+            if (parallelModules) {
+                // A4a–A4d read none of each other's output: all at once, then stored and joined in their fixed order,
+                // so A4e, the run files and the call list are the same as one after the other
+                step(Prompt2ClientInput.MODULES.get(0));
+                List<Prompt2Turns> forks = new ArrayList<>();
+                List<Callable<Prompt2Turns.ModuleRun>> tasks = new ArrayList<>();
+                for (String module : Prompt2ClientInput.MODULES) {
+                    Prompt2Turns fork = turns.fork();
+                    forks.add(fork);
+                    tasks.add(() -> runModule(module, release, fork));
+                }
+                List<Prompt2Turns.ModuleRun> outcomes;
+                try {
+                    outcomes = Prompt2Turns.inOrder(tasks, tasks.size(), "prompt2-module", "modules");
+                } finally {
+                    turns.join(forks);
+                }
+                for (int i = 0; i < outcomes.size(); i++) {
+                    String module = Prompt2ClientInput.MODULES.get(i);
+                    module(module, outcomes.get(i));
+                    lock.put(module, new Prompt2A4e.Locked(runId, outcomes.get(i)));
+                }
+            } else {
+                for (String module : Prompt2ClientInput.MODULES) {
+                    step(module);
+                    Prompt2Turns.ModuleRun outcome = runModule(module, release, turns);
+                    module(module, outcome);
+                    lock.put(module, new Prompt2A4e.Locked(runId, outcome));
+                }
             }
             List<String> bad = lock.entrySet().stream().filter(e -> !MODULE_OK.contains(e.getValue().module().lock()))
                     .map(e -> e.getKey() + " " + e.getValue().module().lock()).toList();
@@ -385,6 +413,16 @@ public class Prompt2RunService {
             run.setResult(RunJson.write(objectMapper, result.control()));
             run.setPrompt3Input(RunJson.write(objectMapper, result.prompt3()));
             run.setError(null);
+        }
+
+        /** One of the modules A4a–A4d, on the given turns. */
+        private Prompt2Turns.ModuleRun runModule(String module, Prompt2Release release, Prompt2Turns on) {
+            return switch (module) {
+                case "A4a" -> moduleService.a4a(work.input(), release, on);
+                case "A4b" -> moduleService.a4b(work.input(), release, on);
+                case "A4c" -> a4c(work.input());
+                default -> moduleService.a4d(work.input(), release, on);
+            };
         }
 
         private Prompt2Turns.ModuleRun a4c(Prompt2ClientInput input) {
